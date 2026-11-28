@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   go-validation:
-    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@61d8f70f25d7d5deb8bd914136b329b5a59ff43b # v22.7.4
+    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@6b3ada42edc356f738823b9ebeec3353f5acced3 # v22.10.0
     permissions:
       contents: read
       pull-requests: write # lint summaries; no branch-writing token on candidate runners
@@ -18,10 +18,8 @@ jobs:
       id-token: write # lets the shared Go validation (its signed-fix jobs) prove its identity to the GitHub token broker (ADR 0020)
     with:
       pr-owner: ${{ github.event.pull_request.user.login }}
-      # An independent generated project needs no App key for validation.
+      # The token broker serves devantler-tech repositories only, so another owner's copy validates without signed fixes.
       apply-signed-fixes: ${{ github.repository_owner == 'devantler-tech' }}
-    secrets:
-      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
 
   required-checks:
     name: CI - Required Checks
