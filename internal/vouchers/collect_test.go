@@ -531,23 +531,31 @@ func TestFileName(t *testing.T) {
 	}
 }
 
+// collectGenericType collects one email whose only attachment is named name,
+// carries data and is typed application/octet-stream, as some mailers send.
+func collectGenericType(
+	t *testing.T,
+	name string,
+	data []byte,
+) (vouchers.Summary, *fakeBox, *fakeInbox) {
+	t.Helper()
+
+	box := newBox(mail.Email{
+		ID:          "m1",
+		Subject:     "Faktura 42",
+		Attachments: []mail.Part{part("b1", "application/octet-stream", name, len(data))},
+	})
+	box.blobs["b1"] = data
+	inbox := newInbox()
+	sum, _ := collect(t, box, inbox, "")
+
+	return sum, box, inbox
+}
+
 func TestGenericTypeVoucherIsUploadedByItsFileName(t *testing.T) {
 	t.Parallel()
 
-	pdf := pdfData()
-	box := newBox(
-		mail.Email{
-			ID:      "m1",
-			Subject: "Faktura 42",
-			Attachments: []mail.Part{
-				part("b1", "application/octet-stream", "Faktura-42.PDF", len(pdf)),
-			},
-		},
-	)
-	box.blobs["b1"] = pdf
-	inbox := newInbox()
-
-	sum, _ := collect(t, box, inbox, "")
+	sum, box, inbox := collectGenericType(t, "Faktura-42.PDF", pdfData())
 	if sum.Uploaded != 1 || sum.Invoices != 1 ||
 		strings.Join(inbox.uploads, ",") != "Faktura-42.pdf|application/pdf" ||
 		box.flagged["m1"] != vouchers.SentKeyword {
@@ -558,20 +566,7 @@ func TestGenericTypeVoucherIsUploadedByItsFileName(t *testing.T) {
 func TestGenericTypeFileWhoseBytesAreNotItsNameIsSkipped(t *testing.T) {
 	t.Parallel()
 
-	data := []byte("PK\x03\x04 not a pdf")
-	box := newBox(
-		mail.Email{
-			ID:      "m1",
-			Subject: "Faktura 42",
-			Attachments: []mail.Part{
-				part("b1", "application/octet-stream", "Faktura-42.pdf", len(data)),
-			},
-		},
-	)
-	box.blobs["b1"] = data
-	inbox := newInbox()
-
-	sum, _ := collect(t, box, inbox, "")
+	sum, box, inbox := collectGenericType(t, "Faktura-42.pdf", []byte("PK\x03\x04 not a pdf"))
 	if sum.Uploaded != 0 || len(inbox.uploads) != 0 ||
 		box.flagged["m1"] != vouchers.NotInvoiceKeyword {
 		t.Fatalf("summary %+v uploads %v flagged %v", sum, inbox.uploads, box.flagged)
