@@ -500,6 +500,12 @@ func TestVoucherType(t *testing.T) {
 		{part("b", "application/pdf", "a", 0), ""},
 		{part("", "application/pdf", "a", 5), ""},
 		{part("b", "text/html", "a", 5), ""},
+		{part("b", "application/octet-stream", "Faktura.PDF", 5), "application/pdf"},
+		{part("b", "application/octet-stream; name=x", "scan.jpeg", 20<<10), "image/jpeg"},
+		{part("b", "application/octet-stream", "logo.png", 1<<10), ""},
+		{part("b", "application/octet-stream", "faktura.docx", 5), ""},
+		{part("b", "application/octet-stream", "", 5), ""},
+		{part("b", "text/plain", "faktura.pdf", 5), ""},
 	}
 	for _, c := range cases {
 		if got, _ := vouchers.VoucherType(c.part); got != c.want {
@@ -522,5 +528,52 @@ func TestFileName(t *testing.T) {
 		if got := vouchers.FileName(in, "application/pdf"); got != want {
 			t.Errorf("fileName(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestGenericTypeVoucherIsUploadedByItsFileName(t *testing.T) {
+	t.Parallel()
+
+	pdf := pdfData()
+	box := newBox(
+		mail.Email{
+			ID:      "m1",
+			Subject: "Faktura 42",
+			Attachments: []mail.Part{
+				part("b1", "application/octet-stream", "Faktura-42.PDF", len(pdf)),
+			},
+		},
+	)
+	box.blobs["b1"] = pdf
+	inbox := newInbox()
+
+	sum, _ := collect(t, box, inbox, "")
+	if sum.Uploaded != 1 || sum.Invoices != 1 ||
+		strings.Join(inbox.uploads, ",") != "Faktura-42.pdf|application/pdf" ||
+		box.flagged["m1"] != vouchers.SentKeyword {
+		t.Fatalf("summary %+v uploads %v flagged %v", sum, inbox.uploads, box.flagged)
+	}
+}
+
+func TestGenericTypeFileWhoseBytesAreNotItsNameIsSkipped(t *testing.T) {
+	t.Parallel()
+
+	data := []byte("PK\x03\x04 not a pdf")
+	box := newBox(
+		mail.Email{
+			ID:      "m1",
+			Subject: "Faktura 42",
+			Attachments: []mail.Part{
+				part("b1", "application/octet-stream", "Faktura-42.pdf", len(data)),
+			},
+		},
+	)
+	box.blobs["b1"] = data
+	inbox := newInbox()
+
+	sum, _ := collect(t, box, inbox, "")
+	if sum.Uploaded != 0 || len(inbox.uploads) != 0 ||
+		box.flagged["m1"] != vouchers.NotInvoiceKeyword {
+		t.Fatalf("summary %+v uploads %v flagged %v", sum, inbox.uploads, box.flagged)
 	}
 }

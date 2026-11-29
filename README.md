@@ -26,7 +26,9 @@ has not handled before:
 
 - **An invoice** — "invoice", "faktura", "receipt", "kvittering", "regning" or "bilag" in the
   subject or a file name. Its PDF, PNG or JPEG attachments go to Numina's inbox with OCR, and the
-  mail gets a hidden `$bk-sent-to-numina` keyword so the next run skips it.
+  mail gets a hidden `$bk-sent-to-numina` keyword so the next run skips it. An attachment sent as
+  the generic `application/octet-stream` counts by its file name's extension, and its bytes must
+  still match.
 - **Anything else** — mail that is not an invoice, or has no PDF, PNG or JPEG voucher — gets a
   hidden `$bk-not-an-invoice` keyword so later runs skip it and reach newer mail.
 - **If a download, upload or marking fails,** the mail stays unmarked and the next run tries again.
