@@ -225,6 +225,8 @@ func TestRetryAfterKeepsTheServerDelay(t *testing.T) {
 		"":                         {5 * time.Second, true},
 		"soon":                     {5 * time.Second, true},
 		"-3":                       {5 * time.Second, true},
+		"10000000000":              {0, false},
+		"99999999999999999999":     {0, false},
 	} {
 		t.Run(header, func(t *testing.T) {
 			t.Parallel()

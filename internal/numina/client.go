@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -229,9 +230,12 @@ func retryAfter(header string, now time.Time) (time.Duration, bool) {
 
 // parseRetryAfter returns the wait a Retry-After value names, and false when it names none.
 func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
-	seconds, err := strconv.Atoi(value)
-	if err == nil {
-		return time.Duration(seconds) * time.Second, seconds >= 0
+	seconds, err := strconv.ParseInt(value, 10, 64)
+	if err == nil || errors.Is(err, strconv.ErrRange) {
+		// A count too large for a Duration saturates, so it still reads as longer than any
+		// honoured wait instead of overflowing into a negative one.
+		return time.Duration(min(seconds, int64(math.MaxInt64/time.Second))) * time.Second,
+			seconds >= 0
 	}
 
 	at, err := http.ParseTime(value)
