@@ -9,7 +9,7 @@ permissions: {}
 
 jobs:
   go-validation:
-    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@c97f5f800f2ff5efcf222ba396c35154ecd6b10e # v23.10.0
+    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@b01041dc9edca64991d6604e39f563e7a53c27c5 # v23.14.0
     permissions:
       contents: read
       pull-requests: write # lint summaries; no branch-writing token on candidate runners
