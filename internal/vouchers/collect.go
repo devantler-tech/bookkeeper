@@ -36,6 +36,8 @@ const (
 	typePDF  = "application/pdf"
 	typePNG  = "image/png"
 	typeJPEG = "image/jpeg"
+	// typeGeneric is the type a mailer gives a file it does not classify.
+	typeGeneric = "application/octet-stream"
 )
 
 var (
@@ -321,8 +323,13 @@ func voucherType(part mail.Part) (string, bool) {
 	mediaType, _, _ := strings.Cut(part.Type, ";")
 
 	contentType := strings.ToLower(strings.TrimSpace(mediaType))
-	if contentType == "image/jpg" {
+	switch contentType {
+	case "image/jpg":
 		contentType = typeJPEG
+	case typeGeneric:
+		// Many mailers send every attachment as a generic binary; its file name says what it
+		// is, and contentMatches still checks the bytes before an upload.
+		contentType = nameType(part.Name)
 	}
 
 	if _, ok := extension(contentType); !ok || part.BlobID == "" || part.Size <= 0 ||
@@ -335,6 +342,20 @@ func voucherType(part mail.Part) (string, bool) {
 	}
 
 	return contentType, true
+}
+
+// nameType returns the accepted type a file name's extension names, and "" for any other.
+func nameType(name string) string {
+	switch strings.ToLower(path.Ext(strings.TrimSpace(name))) {
+	case ".pdf":
+		return typePDF
+	case ".png":
+		return typePNG
+	case ".jpg", ".jpeg":
+		return typeJPEG
+	default:
+		return ""
+	}
 }
 
 // contentMatches checks a file's first bytes, because Numina refuses a file whose content does

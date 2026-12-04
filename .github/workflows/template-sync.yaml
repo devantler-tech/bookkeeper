@@ -18,15 +18,19 @@ jobs:
     # more than the caller, and the top-level `permissions: {}` grants none, so
     # without this the run fails at startup (reusable-workflow permission check)
     # — both here and in every tenant where the job actually runs.
+    # id-token: write lets the shared workflow prove its identity to the GitHub
+    # token broker (devantler-tech/monorepo ADR 0020) instead of minting from the
+    # App key. Granting it is harmless until the workflow asks for it, and it must
+    # be here first: a reusable job that asks for more than its caller grants
+    # fails at startup.
     permissions:
       contents: write
       pull-requests: write
-    uses: devantler-tech/.github/.github/workflows/template-sync.yaml@722d9bd7bd8636a0da9c7a9e63f2e7259e46ede2 # v21.12.8
+      id-token: write
+    uses: devantler-tech/.github/.github/workflows/template-sync.yaml@b4ff29fda61d656696313cbd5d4c1cda7af0864d # v23.14.1
     with:
       source-repo-path: devantler-tech/application-template
       use-app-token: true
       # Adds the entries of this template's .templatesyncignore that a tenant's copy lacks,
       # so an exclusion added here also reaches tenants created before it (#171).
       merge-template-ignore-entries: true
-    secrets:
-      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
