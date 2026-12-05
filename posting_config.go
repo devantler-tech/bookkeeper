@@ -1,0 +1,223 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	address "net/mail"
+	"strings"
+	"time"
+
+	"github.com/devantler-tech/bookkeeper/internal/numina"
+	"github.com/devantler-tech/bookkeeper/internal/posting"
+	"github.com/devantler-tech/bookkeeper/internal/vouchers"
+)
+
+const (
+	maxPostingPolicyBytes = 64 << 10
+	lookbackDays          = 35
+	utcDay                = 24 * time.Hour
+)
+
+var (
+	errPostingFlags  = errors.New("posting requires a posting policy and a separate ledger key")
+	errPostingFile   = errors.New("posting policy file cannot be read or is invalid")
+	errPostingPolicy = errors.New(
+		"posting policy is missing a company, trusted folder, start date or supplier rule",
+	)
+	errPostingToken = errors.New("posting requires a separate valid Numina ledger key")
+)
+
+type postingFlags struct {
+	policyPath string
+	tokenPath  string
+	apply      bool
+}
+
+func (p *postingFlags) register(flags *flag.FlagSet) {
+	flags.StringVar(
+		&p.policyPath,
+		"posting-policy-file",
+		"",
+		"reviewed supplier posting policy JSON",
+	)
+	flags.StringVar(
+		&p.tokenPath,
+		"numina-ledger-token-file",
+		"",
+		"file holding a separate Numina ledger key",
+	)
+	flags.BoolVar(
+		&p.apply,
+		"post-ready-vouchers",
+		false,
+		"attach and book vouchers that pass the posting policy",
+	)
+}
+
+func (p *postingFlags) validate() error {
+	if p.policyPath == "" && p.tokenPath == "" && !p.apply {
+		return nil
+	}
+
+	if p.policyPath == "" || p.tokenPath == "" {
+		return errPostingFlags
+	}
+
+	return nil
+}
+
+type policyFile struct {
+	CompanyID     string         `json:"companyId"`
+	TrustedFolder string         `json:"trustedFolder"`
+	StartsOn      string         `json:"startsOn"`
+	Suppliers     []supplierRule `json:"suppliers"`
+}
+
+type supplierRule struct {
+	Sender         string                `json:"sender"`
+	Counterparty   string                `json:"counterparty"`
+	ContactID      string                `json:"contactId"`
+	ExpenseAccount string                `json:"expenseAccount"`
+	VATCode        *string               `json:"vatCode"`
+	BankAccountID  string                `json:"bankAccountId"`
+	MaxAmountMinor int64                 `json:"maxAmountMinor"`
+	AllowCardMatch bool                  `json:"allowCardMatch"`
+	Receipt        posting.ReceiptFields `json:"receipt"`
+}
+
+func reconcileConfigured(
+	ctx context.Context,
+	opts options,
+	creds credentials,
+	httpClient *http.Client,
+	box vouchers.PostingMailbox,
+	inbox vouchers.Inbox,
+	log *slog.Logger,
+) error {
+	if opts.posting.policyPath == "" {
+		return nil
+	}
+
+	policy, err := readPostingPolicy(opts.posting.policyPath)
+	if err != nil {
+		return err
+	}
+
+	config, sources, err := policy.prepare(opts.limit, time.Now())
+	if err != nil {
+		return err
+	}
+
+	token, err := readSecret(opts.posting.tokenPath)
+	if err != nil || token == creds.numinaToken || strings.ContainsAny(token, " \t") {
+		return errPostingToken
+	}
+
+	client, err := numina.OpenLedger(ctx, opts.numinaURL, token, policy.CompanyID, httpClient)
+	if err != nil {
+		return fmt.Errorf("open the configured ledger: %w", err)
+	}
+
+	ledger := posting.NuminaLedger{Ledger: client}
+	summary, err := vouchers.Reconcile(ctx, box, inbox, ledger, config, sources, opts.posting.apply)
+
+	log.Info("voucher posting run", "applied", opts.posting.apply, "summary", summary)
+
+	if err != nil {
+		return fmt.Errorf("reconcile emailed vouchers: %w", err)
+	}
+
+	return nil
+}
+
+func readPostingPolicy(path string) (policyFile, error) {
+	var policy policyFile
+
+	data, err := readBoundedFile(path, maxPostingPolicyBytes)
+	if err != nil {
+		return policy, errPostingFile
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+
+	err = decoder.Decode(&policy)
+	if err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+		return policy, errPostingFile
+	}
+
+	return policy, nil
+}
+
+func (p policyFile) prepare(
+	limit int,
+	now time.Time,
+) (vouchers.Options, []vouchers.PostingSource, error) {
+	var opts vouchers.Options
+
+	start, err := time.Parse(dayLayout, p.StartsOn)
+	if err != nil || p.CompanyID == "" || len(p.Suppliers) == 0 ||
+		strings.TrimSpace(p.TrustedFolder) == "" {
+		return opts, nil, errPostingPolicy
+	}
+
+	// Match a complete recent window while allowing a bank transaction to arrive after the email.
+	recent := now.UTC().Truncate(utcDay).AddDate(0, 0, -lookbackDays)
+	if start.Before(recent) {
+		start = recent
+	}
+
+	opts = vouchers.Options{Folder: p.TrustedFolder, Since: start, Limit: limit}
+	sources := make([]vouchers.PostingSource, 0, len(p.Suppliers))
+
+	for _, rule := range p.Suppliers {
+		source, err := rule.source()
+		if err != nil {
+			return opts, nil, err
+		}
+
+		sources = append(sources, source)
+	}
+
+	return opts, sources, nil
+}
+
+func (rule supplierRule) source() (vouchers.PostingSource, error) {
+	var source vouchers.PostingSource
+
+	sender, err := address.ParseAddress(rule.Sender)
+	if err != nil || sender.Address != rule.Sender || rule.ContactID == "" ||
+		rule.Counterparty == "" {
+		return source, errPostingPolicy
+	}
+
+	if rule.BankAccountID == "" || rule.ExpenseAccount == "" || rule.VATCode == nil ||
+		rule.MaxAmountMinor <= 0 {
+		return source, errPostingPolicy
+	}
+
+	template, err := posting.NewReceiptTemplate(rule.Receipt)
+	if err != nil {
+		return source, fmt.Errorf("compile the approved receipt format: %w", err)
+	}
+
+	source.Sender, source.Template = rule.Sender, template
+	source.Policy = posting.SupplierPolicy{
+		ContactID:      rule.ContactID,
+		Counterparty:   rule.Counterparty,
+		ExpenseAccount: rule.ExpenseAccount,
+		ExpenseVAT:     *rule.VATCode,
+		BankAccountID:  rule.BankAccountID,
+		MaxAmountMinor: rule.MaxAmountMinor,
+		AllowCardMatch: rule.AllowCardMatch,
+	}
+
+	return source, nil
+}

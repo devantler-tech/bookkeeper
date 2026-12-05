@@ -1,0 +1,254 @@
+package posting_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/devantler-tech/bookkeeper/internal/numina"
+	"github.com/devantler-tech/bookkeeper/internal/posting"
+)
+
+const (
+	bankID       = "00000000-0000-4000-8000-000000000001"
+	draftID      = "00000000-0000-4000-8000-000000000002"
+	documentID   = "00000000-0000-4000-8000-000000000003"
+	supplierID   = "00000000-0000-4000-8000-000000000004"
+	bankAccount  = "00000000-0000-4000-8000-000000000005"
+	expense      = "00000000-0000-4000-8000-000000000006"
+	receiptHash  = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	paymentRef   = "SYNTHETIC-4812"
+	counterparty = "Synthetic Vendor"
+	dkk          = "DKK"
+	bankCredit   = "-123.44"
+	booked       = "booked"
+)
+
+type readinessCase struct {
+	name   string
+	change func(*posting.Candidate)
+	want   posting.Action
+}
+
+func TestVoucherBankMatch(t *testing.T) {
+	t.Parallel()
+
+	checkReadiness(t, []readinessCase{
+		{"verified exact match", func(*posting.Candidate) {}, posting.Attach},
+		{"read back attachment", linkAttachment, posting.Book},
+		{"already posted", func(c *posting.Candidate) { c.Entry.State = booked }, posting.Hold},
+		{
+			"ambiguous transaction",
+			func(c *posting.Candidate) { c.UniqueMatch = false },
+			posting.Hold,
+		},
+		{
+			"other counterparty",
+			func(c *posting.Candidate) { c.Bank.Counterparty = "Other Vendor" },
+			posting.Hold,
+		},
+		{
+			"missing payment reference",
+			func(c *posting.Candidate) { c.Bank.PaymentReference = "" },
+			posting.Hold,
+		},
+		{
+			"different payment amount",
+			func(c *posting.Candidate) { c.Bank.Amount = "-999.99" },
+			posting.Hold,
+		},
+		{
+			"bank settled in other currency",
+			func(c *posting.Candidate) { c.Bank.Currency = "EUR" },
+			posting.Hold,
+		},
+		{
+			"bank transaction outside window",
+			func(c *posting.Candidate) {
+				c.Bank.Date = "2026-03-16"
+				c.Entry.Date = c.Bank.Date
+			},
+			posting.Hold,
+		},
+		{"multiple drafts", func(c *posting.Candidate) {
+			c.Bank.JournalEntries = append(c.Bank.JournalEntries, c.Bank.JournalEntries[0])
+		}, posting.Hold},
+		{
+			"bank agent busy",
+			func(c *posting.Candidate) { c.Bank.AgentProcessing = new(true) },
+			posting.Hold,
+		},
+		{
+			"unknown bank agent state",
+			func(c *posting.Candidate) { c.Bank.AgentProcessing = nil },
+			posting.Hold,
+		},
+		{"unknown bank state", func(c *posting.Candidate) { c.Bank.State = "" }, posting.Hold},
+	})
+}
+
+func TestVoucherJournalMatch(t *testing.T) {
+	t.Parallel()
+
+	checkReadiness(t, []readinessCase{
+		{"mismatched expense account", func(c *posting.Candidate) {
+			c.Entry.Lines[0].AccountID = supplierID
+		}, posting.Hold},
+		{
+			"VAT treatment differs",
+			func(c *posting.Candidate) { c.Entry.Lines[0].VATCode = nil },
+			posting.Hold,
+		},
+		{"fraction of a cent", func(c *posting.Candidate) {
+			c.Entry.Lines[0].Amount = json.Number("123.441")
+		}, posting.Hold},
+		{
+			"journal unbalanced",
+			func(c *posting.Candidate) { c.Entry.Lines[1].Amount = "-123.45" },
+			posting.Hold,
+		},
+		{"year closed", func(c *posting.Candidate) { c.Years[0].Closed = new(true) }, posting.Hold},
+		{"year missing", func(c *posting.Candidate) { c.Years = nil }, posting.Hold},
+	})
+}
+
+func TestVoucherCardAndForeignCurrencyMatch(t *testing.T) {
+	t.Parallel()
+
+	checkReadiness(t, []readinessCase{
+		{"approved card match without reference", useCard, posting.Attach},
+		{"card date outside the shorter window", func(c *posting.Candidate) {
+			useCard(c)
+			c.Bank.Date = "2026-03-07"
+			c.Entry.Date = c.Bank.Date
+		}, posting.Hold},
+		{"bank and draft confirm converted total", useForeignCurrency, posting.Attach},
+		{"expense line lacks original currency", func(c *posting.Candidate) {
+			useForeignCurrency(c)
+			c.Entry.Lines[0].Currency = dkk
+		}, posting.Hold},
+		{"converted total differs from bank", func(c *posting.Candidate) {
+			useForeignCurrency(c)
+			c.Entry.Lines[0].Rate = "6.79"
+		}, posting.Hold},
+	})
+}
+
+func useCard(c *posting.Candidate) {
+	c.Policy.AllowCardMatch = true
+	c.Bank.PaymentReference = ""
+}
+
+func useForeignCurrency(candidate *posting.Candidate) {
+	const converted = "-679.12"
+
+	candidate.Policy.MaxAmountMinor = 100_000
+	candidate.Voucher.Currency = "USD"
+	candidate.Voucher.AmountMinor = 10_000
+	candidate.Bank.Amount = converted
+	candidate.Entry.Lines[0].Currency = candidate.Voucher.Currency
+	candidate.Entry.Lines[0].Amount = "100.00"
+	candidate.Entry.Lines[0].Rate = "6.79123"
+	candidate.Entry.Lines[1].Amount = converted
+}
+
+func TestVoucherAttachmentMatch(t *testing.T) {
+	t.Parallel()
+
+	checkReadiness(t, []readinessCase{
+		{"attachment processing", func(c *posting.Candidate) {
+			c.Attachment.Status = "processing_ocr"
+		}, posting.Hold},
+		{"attachment swapped", func(c *posting.Candidate) {
+			c.Attachment.ContentSHA256 = "31126155e40e543cf45b42eaf405e5f1258d23cef5785831e01e4624463afab6d"
+		}, posting.Hold},
+		{"attachment has another journal entry", func(c *posting.Candidate) {
+			c.Attachment.JournalEntryIDs = []string{supplierID}
+		}, posting.Hold},
+		{"draft already has another voucher", func(c *posting.Candidate) {
+			c.Entry.Attachment = &numina.AttachmentLink{ID: supplierID}
+		}, posting.Hold},
+		{"voucher link unconfirmed", func(c *posting.Candidate) {
+			c.Entry.Attachment = &numina.AttachmentLink{ID: documentID}
+		}, posting.Hold},
+	})
+}
+
+func checkReadiness(t *testing.T, tests []readinessCase) {
+	t.Helper()
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			current := candidate()
+			test.change(&current)
+
+			if got := posting.NextAction(current); got != test.want {
+				t.Fatalf("NextAction() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func candidate() posting.Candidate {
+	return posting.Candidate{
+		UniqueMatch: true,
+		Voucher: posting.Voucher{
+			AttachmentID: documentID,
+			SHA256:       receiptHash,
+			PaymentRef:   paymentRef,
+			AmountMinor:  12344,
+			Currency:     dkk,
+			Date:         "2026-03-01",
+		},
+		Policy: posting.SupplierPolicy{
+			ContactID:      supplierID,
+			Counterparty:   counterparty,
+			ExpenseAccount: expense,
+			ExpenseVAT:     "I25",
+			BankAccountID:  bankAccount,
+			MaxAmountMinor: 50000,
+			AllowCardMatch: false,
+		},
+		Bank: numina.BankTransaction{
+			ID: bankID, AccountID: bankAccount, LedgerAccountNumber: 55000,
+			Date: "2026-03-03", Amount: bankCredit, Currency: dkk, Counterparty: counterparty,
+			PaymentReference: paymentRef, State: "reconciled", AgentProcessing: new(false),
+			JournalEntries: []numina.JournalLink{{ID: draftID, State: "draft"}},
+		},
+		Entry: numina.JournalEntry{
+			ID: draftID, Date: "2026-03-03", ContactID: supplierID, State: "draft", Status: "open",
+			InvoiceID: "", Attachment: nil,
+			Lines: []numina.JournalLine{
+				{
+					AccountID:     expense,
+					AccountNumber: 3600,
+					VATCode:       new("I25"),
+					Amount:        "123.44",
+					Currency:      dkk,
+					Rate:          "1",
+				},
+				{
+					AccountID:     bankAccount,
+					AccountNumber: 55000,
+					VATCode:       nil,
+					Amount:        bankCredit,
+					Currency:      dkk,
+					Rate:          "1",
+				},
+			},
+		},
+		Attachment: numina.Attachment{
+			ID: documentID, Status: "processed", ContentSHA256: receiptHash, FileCount: 1,
+			Empty: new(false), JournalEntryIDs: []string{}, BookedAccountingYear: "",
+		},
+		Years: []numina.AccountingYear{
+			{Start: "2026-01-01", End: "2026-12-31", Closed: new(false)},
+		},
+	}
+}
+
+func linkAttachment(c *posting.Candidate) {
+	c.Entry.Attachment = &numina.AttachmentLink{ID: documentID}
+	c.Attachment.JournalEntryIDs = []string{draftID}
+}

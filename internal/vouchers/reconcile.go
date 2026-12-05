@@ -1,0 +1,336 @@
+package vouchers
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/devantler-tech/bookkeeper/internal/mail"
+	"github.com/devantler-tech/bookkeeper/internal/posting"
+)
+
+var (
+	errPostingSource = errors.New(
+		"posting requires a named trusted folder, start date and unique supplier rules",
+	)
+	errVoucherChanged = errors.New("voucher changed after it was examined")
+)
+
+// PostingSource is the approved sender, document format and ledger policy for one supplier.
+type PostingSource struct {
+	Sender   string
+	Template *posting.ReceiptTemplate
+	Policy   posting.SupplierPolicy
+}
+
+// PostingMailbox reads mail from the supplier intake folder without changing the mailbox.
+type PostingMailbox interface {
+	Connect(ctx context.Context) error
+	Mailboxes(ctx context.Context) ([]mail.Mailbox, error)
+	PostingCandidates(
+		ctx context.Context,
+		mailboxID string,
+		since time.Time,
+		limit int,
+	) ([]mail.SupplierMessage, error)
+	Download(ctx context.Context, part mail.Part, limit int64) ([]byte, error)
+}
+
+// PostingSummary contains counts only. Unrecognized or conflicting files remain available for review.
+type PostingSummary struct {
+	Mails         int `json:"mailsExamined"`
+	Pending       int `json:"vouchersPending"`
+	Ambiguous     int `json:"vouchersAmbiguous"`
+	Eligible      int `json:"vouchersEligible"`
+	Posted        int `json:"vouchersPosted"`
+	AlreadyPosted int `json:"vouchersAlreadyPosted"`
+}
+
+type purchaseKey struct {
+	bankAccount string
+	reference   string
+	digest      string
+}
+
+type purchase struct {
+	part        mail.Part
+	evidence    posting.Voucher
+	policy      posting.SupplierPolicy
+	conflicting bool
+}
+
+// Reconcile re-reads the bounded voucher window on every run. This allows a previously uploaded
+// file to be matched when the corresponding bank line or draft appears later. Numina's
+// content-based upload deduplication retains one voucher across repeats.
+func Reconcile(
+	ctx context.Context,
+	box PostingMailbox,
+	inbox Inbox,
+	ledger posting.Ledger,
+	options Options,
+	sources []PostingSource,
+	allowPosting bool,
+) (PostingSummary, error) {
+	var summary PostingSummary
+
+	if options.Folder == "" || options.Since.IsZero() || options.Limit <= 0 {
+		return summary, errPostingSource
+	}
+
+	profiles, err := sourceBySender(sources)
+	if err != nil {
+		return summary, err
+	}
+
+	messages, err := readPostingMail(ctx, box, options)
+	if err != nil {
+		return summary, err
+	}
+
+	summary.Mails = len(messages)
+
+	purchases, err := scanPurchases(ctx, box, messages, profiles, options.Since)
+	if err != nil {
+		return summary, err
+	}
+
+	return reconcilePurchases(ctx, box, inbox, ledger, purchases, summary, allowPosting)
+}
+
+func sourceBySender(sources []PostingSource) (map[string]PostingSource, error) {
+	if len(sources) == 0 {
+		return nil, errPostingSource
+	}
+
+	profiles := make(map[string]PostingSource, len(sources))
+	for _, source := range sources {
+		sender := strings.ToLower(source.Sender)
+		if sender == "" || profiles[sender].Template != nil || source.Template == nil {
+			return nil, errPostingSource
+		}
+
+		profiles[sender] = source
+	}
+
+	return profiles, nil
+}
+
+func readPostingMail(
+	ctx context.Context,
+	box PostingMailbox,
+	options Options,
+) ([]mail.SupplierMessage, error) {
+	err := box.Connect(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("connect to the supplier mailbox: %w", err)
+	}
+
+	folders, err := box.Mailboxes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list folders for posting: %w", err)
+	}
+
+	folder, err := findFolder(folders, options.Folder)
+	if err != nil {
+		return nil, err
+	}
+
+	messages, err := box.PostingCandidates(ctx, folder, options.Since, options.Limit)
+	if err != nil {
+		return nil, fmt.Errorf("read the complete voucher window: %w", err)
+	}
+
+	return messages, nil
+}
+
+func scanPurchases(
+	ctx context.Context,
+	box PostingMailbox,
+	messages []mail.SupplierMessage,
+	profiles map[string]PostingSource,
+	since time.Time,
+) (map[purchaseKey]purchase, error) {
+	notBefore := since.UTC().Format("2006-01-02")
+	purchases := make(map[purchaseKey]purchase)
+
+	for _, message := range messages {
+		if len(message.From) != 1 {
+			continue
+		}
+
+		profile, ok := profiles[strings.ToLower(message.From[0].Email)]
+		if !ok {
+			continue
+		}
+
+		err := examineAttachments(ctx, box, message.Attachments, profile, notBefore, purchases)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return purchases, nil
+}
+
+func examineAttachments(
+	ctx context.Context,
+	box PostingMailbox,
+	parts []mail.Part,
+	profile PostingSource,
+	notBefore string,
+	purchases map[purchaseKey]purchase,
+) error {
+	for _, part := range parts {
+		contentType, accepted := voucherType(part)
+		if !accepted || contentType != typePDF {
+			continue
+		}
+
+		data, err := box.Download(ctx, part, MaxBytes)
+		if err != nil {
+			return fmt.Errorf("download voucher for matching: %w", err)
+		}
+
+		evidence, ok := profile.Template.ReadPDF(ctx, data)
+		if !ok || evidence.Date < notBefore {
+			continue
+		}
+
+		key := purchaseKey{
+			bankAccount: profile.Policy.BankAccountID,
+			reference:   evidence.PaymentRef,
+			digest:      evidence.SHA256,
+		}
+		if _, found := purchases[key]; found {
+			continue
+		}
+
+		current := purchase{
+			part:        part,
+			evidence:    evidence,
+			policy:      profile.Policy,
+			conflicting: false,
+		}
+		markConflicts(purchases, key, &current)
+		purchases[key] = current
+	}
+
+	return nil
+}
+
+func markConflicts(purchases map[purchaseKey]purchase, currentKey purchaseKey, current *purchase) {
+	for key, existing := range purchases {
+		sameReference := key.bankAccount == currentKey.bankAccount &&
+			key.reference == currentKey.reference
+		sharedCardMatch := posting.CouldShareBankLine(
+			existing.evidence,
+			existing.policy,
+			current.evidence,
+			current.policy,
+		)
+
+		if !sameReference && !sharedCardMatch {
+			continue
+		}
+
+		existing.conflicting = true
+		purchases[key] = existing
+		current.conflicting = true
+	}
+}
+
+func reconcilePurchases(
+	ctx context.Context,
+	box PostingMailbox,
+	inbox Inbox,
+	ledger posting.Ledger,
+	purchases map[purchaseKey]purchase,
+	summary PostingSummary,
+	allowPosting bool,
+) (PostingSummary, error) {
+	for _, candidate := range purchases {
+		if candidate.conflicting {
+			summary.Ambiguous++
+
+			continue
+		}
+
+		err := reconcilePurchase(ctx, box, inbox, ledger, candidate, allowPosting, &summary)
+		if err != nil {
+			return summary, err
+		}
+	}
+
+	return summary, nil
+}
+
+func reconcilePurchase(
+	ctx context.Context,
+	box PostingMailbox,
+	inbox Inbox,
+	ledger posting.Ledger,
+	candidate purchase,
+	allowPosting bool,
+	summary *PostingSummary,
+) error {
+	data, err := box.Download(ctx, candidate.part, MaxBytes)
+	if err != nil {
+		return fmt.Errorf("read exact voucher for upload: %w", err)
+	}
+
+	hash := sha256.Sum256(data)
+	if hex.EncodeToString(hash[:]) != candidate.evidence.SHA256 {
+		return errVoucherChanged
+	}
+
+	uploaded, err := inbox.UploadToInbox(ctx, fileName(candidate.part.Name, typePDF), typePDF, data)
+	if err != nil {
+		return fmt.Errorf("identify voucher in Numina: %w", err)
+	}
+
+	candidate.evidence.AttachmentID = uploaded.AttachmentID
+
+	if !allowPosting {
+		return previewPurchase(ctx, ledger, candidate, summary)
+	}
+
+	outcome, err := posting.Advance(ctx, ledger, candidate.evidence, candidate.policy)
+	if err != nil {
+		return fmt.Errorf("advance ready voucher: %w", err)
+	}
+
+	switch outcome {
+	case posting.Posted:
+		summary.Posted++
+	case posting.AlreadyPosted:
+		summary.AlreadyPosted++
+	case posting.Deferred:
+		summary.Pending++
+	}
+
+	return nil
+}
+
+func previewPurchase(
+	ctx context.Context,
+	ledger posting.Ledger,
+	candidate purchase,
+	summary *PostingSummary,
+) error {
+	current, err := ledger.Current(ctx, candidate.evidence, candidate.policy)
+	if err != nil {
+		return fmt.Errorf("preview voucher: %w", err)
+	}
+
+	if posting.NextAction(current) == posting.Hold {
+		summary.Pending++
+	} else {
+		summary.Eligible++
+	}
+
+	return nil
+}

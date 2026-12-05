@@ -26,6 +26,13 @@ linters:
       - ".*mocks.*\\.go$"
       - ".*_mocks_.*\\.go$"
   settings:
+    tagliatelle:
+      case:
+        overrides:
+          # Keep the JSON tags aligned with Numina's public ledger API.
+          - pkg: internal/numina
+            rules:
+              json: snake
     wsl_v5:
       allow-first-in-block: true
       allow-whole-block: false
@@ -39,6 +46,6 @@ linters:
           list-mode: strict
           allow:
             - $gostd
-            # This module's own packages. Everything else stays stdlib-only;
-            # adding a dependency needs a stated reason (see AGENTS.md).
+            # This module's packages, plus the bounded local PDF text reader used for vouchers.
             - github.com/devantler-tech/bookkeeper
+            - github.com/giraffesyo/pdf$

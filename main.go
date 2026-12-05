@@ -62,6 +62,7 @@ type options struct {
 	limit            int
 	sinceDay         string    // --since as given
 	since            time.Time // sinceDay's midnight in UTC, set by validate
+	posting          postingFlags
 }
 
 // credentials are the secrets read from the files the flags name.
@@ -126,6 +127,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"",
 		"read only mail received on or after this day, as YYYY-MM-DD in UTC",
 	)
+	opts.posting.register(flags)
 
 	err := flags.Parse(args)
 	if err != nil {
@@ -160,7 +162,7 @@ func (o *options) validate() error {
 
 	o.since = since
 
-	return nil
+	return o.posting.validate()
 }
 
 // readCredentials reads both secret files, logging why a run is refused when one is unusable.
@@ -203,7 +205,12 @@ func collectVouchers(
 
 	log.Info("run finished", "summary", sum)
 
-	if sum.Failed > 0 {
+	err = reconcileConfigured(ctx, opts, creds, httpClient, box, inbox, log)
+	if err != nil {
+		log.Error("voucher posting run stopped", "error", err.Error())
+	}
+
+	if sum.Failed > 0 || err != nil {
 		return 1
 	}
 
@@ -239,17 +246,9 @@ func readSecret(path string) (string, error) {
 		return "", errNoSecretFile
 	}
 
-	file, err := os.Open(filepath.Clean(path))
+	data, err := readBoundedFile(path, maxSecretBytes)
 	if err != nil {
-		return "", errSecretUnreadable
-	}
-
-	// The file is only read, so a failed close loses nothing.
-	defer func() { _ = file.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(file, maxSecretBytes+1))
-	if err != nil || len(data) > maxSecretBytes {
-		return "", errSecretUnreadable
+		return "", err
 	}
 
 	secret := strings.TrimRight(string(data), "\r\n")
@@ -258,6 +257,23 @@ func readSecret(path string) (string, error) {
 	}
 
 	return secret, nil
+}
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, errSecretUnreadable
+	}
+
+	// The file is only read, so a failed close loses nothing.
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, errSecretUnreadable
+	}
+
+	return data, nil
 }
 
 func newHTTPClient() *http.Client {

@@ -53,6 +53,13 @@ spec:
                 - {{ printf "--folder=%s" .Values.mail.folder | quote }}
                 - {{ printf "--limit=%d" (int .Values.limit) | quote }}
                 - {{ printf "--since=%s" .Values.since | quote }}
+                {{- if ne .Values.posting.mode "disabled" }}
+                - --posting-policy-file=/run/secrets/bookkeeper-posting/policy.json
+                - --numina-ledger-token-file=/run/secrets/bookkeeper-posting/ledger-key
+                {{- if eq .Values.posting.mode "post" }}
+                - --post-ready-vouchers
+                {{- end }}
+                {{- end }}
               securityContext:
                 {{- toYaml .Values.securityContext | nindent 16 }}
               resources:
@@ -61,6 +68,11 @@ spec:
                 - name: secrets
                   mountPath: /run/secrets/bookkeeper
                   readOnly: true
+                {{- if ne .Values.posting.mode "disabled" }}
+                - name: posting
+                  mountPath: /run/secrets/bookkeeper-posting
+                  readOnly: true
+                {{- end }}
           volumes:
             - name: secrets
               secret:
@@ -71,6 +83,17 @@ spec:
                     path: mail-password
                   - key: {{ .Values.existingSecret.numinaApiKeyKey }}
                     path: numina-api-key
+            {{- if ne .Values.posting.mode "disabled" }}
+            - name: posting
+              secret:
+                secretName: {{ required "posting.existingSecretName is required for preview or posting" .Values.posting.existingSecretName }}
+                defaultMode: 0400
+                items:
+                  - key: {{ .Values.posting.policyKey | quote }}
+                    path: policy.json
+                  - key: {{ .Values.posting.ledgerTokenKey | quote }}
+                    path: ledger-key
+            {{- end }}
           {{- with .Values.nodeSelector }}
           nodeSelector:
             {{- toYaml . | nindent 12 }}

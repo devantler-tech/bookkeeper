@@ -9,9 +9,10 @@ as a daily Kubernetes CronJob. Every decision is a fixed rule: no AI, no model
 tokens. The module path is `github.com/devantler-tech/bookkeeper`, and the Go
 version is whatever `go.mod` declares.
 
-The design is deliberately small. Before adding a part — a dependency, a
-service, a second command, a config option — name the concrete gain it brings
-the owner. Booking, reconciliation and VAT stay in Numina.
+The design is deliberately small. Before adding a dependency, service, command
+or config option, name the concrete gain it brings the owner. Numina remains
+the system of record. The optional posting pass acts on existing drafts under
+an explicit supplier policy and verifies the result in Numina.
 
 ## Repository structure
 
@@ -19,6 +20,7 @@ the owner. Booking, reconciliation and VAT stay in Numina.
 - `internal/mail` — a JMAP client limited to reading mail and setting one keyword per call. It refuses any other method and never creates or destroys mail.
 - `internal/numina` — uploads a file to Numina's inbox (`POST /v1/attachments`) with OCR.
 - `internal/vouchers` — the run: find invoice mail, upload its PDF/PNG/JPEG attachments, mark the mail.
+- `internal/posting` — read purchase facts from approved receipt layouts and confirm Numina's draft, attachment and posted status.
 - `charts/bookkeeper` — the Helm chart (CronJob, ServiceAccount, values schema).
 - `CLAUDE.md` / `GEMINI.md` — exact one-line `@AGENTS.md` shims; never copy guidance into them.
 - `.claude/skills/maintain/SKILL.md` — the maintenance skill card; it defers to *Maintenance* below.
@@ -43,11 +45,13 @@ mailbox or Numina account.
 - **No private data in the repository, issues, PRs or logs.** No supplier
   names, amounts, mail subjects, file names or credentials. The program logs
   counts only; keep it that way.
-- **Never widen what the program can do to mail or the books.** It reads mail
-  and sets one of two hidden keywords (`$bk-sent-to-numina`, `$bk-not-an-invoice`);
-  it uploads to Numina's inbox and nothing else.
-- **Stdlib only.** `.golangci.yml`'s `depguard` allows the standard library and
-  this module; adding a dependency needs a stated reason.
+- **Limit mail writes to the two collector keywords.** The posting pass reads
+  from a trusted supplier folder and uses a separate Numina credential. It
+  links the verified voucher and approves the existing draft only under the
+  configured supplier policy.
+- **Keep dependencies minimal.** The pure Go PDF reader extracts purchase facts
+  locally with bounded parsing while keeping the static container. Other
+  dependencies need a stated reason and review.
 
 ## Maintenance
 

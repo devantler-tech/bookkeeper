@@ -1,9 +1,9 @@
 # bookkeeper
 
 `bookkeeper` sends supplier invoices from your mailbox to [Numina](https://numina.app), a registered
-Danish bookkeeping system, so the books get their vouchers without anyone forwarding mail. It reads
-the mailbox your suppliers already send to and uses no AI: every decision is a fixed rule. Numina's
-own AI then matches each voucher to its bank line.
+Danish bookkeeping system, so the books get their vouchers without anyone forwarding mail. Its
+optional posting pass matches vouchers to existing Numina transactions using approved supplier
+rules. Bookkeeper uses fixed rules throughout.
 
 ## Install with Helm
 
@@ -65,3 +65,60 @@ bookkeeper collect-vouchers --mail-url https://mail.example.com --mail-user you@
 - A Numina API key with upload rights (`documents:write`). It cannot book, change or delete anything
   in the books.
 - Egress to the mail server and to `api.numina.app` on port 443.
+
+## Attach and post ready vouchers
+
+Start with an isolated Numina sandbox and a JMAP folder populated by verified supplier intake
+rules. The rule must check the authenticated sender before routing mail into that folder. The
+sender on a JMAP message identifies the policy to use. Treat the posting folder and policy as
+private configuration.
+
+Set `posting.mode=preview` and `posting.existingSecretName` to an existing Secret with
+`posting-policy.json` and `numina-ledger-key`. The usual voucher collector continues to upload
+files with its own API key. The preview checks the ledger and reports eligibility without
+changing drafts. The separate key needs to read the company, transactions, journal, attachments
+and accounting years. Use a company-scoped key with draft-update and booking rights only for
+`posting.mode=post`.
+
+The policy identifies the Numina company, the verified mail folder, the first day eligible for
+posting, and the known supplier's accounting treatment. This synthetic example shows the shape.
+
+```json
+{
+  "companyId": "00000000-0000-4000-8000-000000000001",
+  "trustedFolder": "Verified supplier vouchers",
+  "startsOn": "2026-03-01",
+  "suppliers": [
+    {
+      "sender": "billing@supplier.example",
+      "counterparty": "Test supplier",
+      "contactId": "00000000-0000-4000-8000-000000000002",
+      "expenseAccount": "00000000-0000-4000-8000-000000000003",
+      "vatCode": "",
+      "bankAccountId": "00000000-0000-4000-8000-000000000004",
+      "maxAmountMinor": 10000,
+      "allowCardMatch": false,
+      "receipt": {
+        "issuer": "(?m)^Test Supplier$",
+        "recipient": "(?m)^Bill to: Test Company$",
+        "reference": "(?m)^Reference: ([A-Z0-9-]+)$",
+        "issuedDate": "(?m)^Issued: ([0-9-]+)$",
+        "grossAmount": "(?m)^Total paid: ([0-9.]+) [A-Z]{3}$",
+        "currency": "(?m)^Total paid: [0-9.]+ ([A-Z]{3})$",
+        "dateLayout": "2006-01-02"
+      }
+    }
+  ]
+}
+```
+
+The posting pass checks the exact PDF, supplier, purchase reference, bank line, existing draft,
+approved account and VAT code, and open accounting period. Set `allowCardMatch` only for an
+approved card merchant whose bank line omits the receipt reference. The shorter date window and
+the complete mail and bank scans must still yield one match. Foreign payments require Numina's
+draft to carry the original amount, currency and rate that reconcile to the bank debit in DKK.
+
+Bookkeeper verifies the link in Numina before booking and verifies the booked voucher afterward.
+It rechecks recent receipts for up to 35 days, so a draft can become ready after the first upload.
+Ambiguous matches, conflicting documents, scanned PDFs and unsupported layouts remain available
+in Numina for review.

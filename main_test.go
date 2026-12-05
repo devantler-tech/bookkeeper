@@ -125,6 +125,31 @@ func args(mailURL, numinaURL, password, token string, extra ...string) []string 
 	}, extra...)
 }
 
+func TestPostingFlagsRequireAnExplicitPolicyAndScopedToken(t *testing.T) {
+	t.Parallel()
+
+	const endpoint = "http://localhost"
+
+	for _, postingFlags := range [][]string{
+		{"--post-ready-vouchers"},
+		{"--posting-policy-file", "/policy.json"},
+		{"--numina-ledger-token-file", "/ledger-token"},
+	} {
+		var output bytes.Buffer
+
+		status := run(
+			t.Context(),
+			args(endpoint, endpoint, "", "", postingFlags...),
+			&output,
+			http.DefaultClient,
+		)
+		if status == 0 ||
+			!strings.Contains(output.String(), "posting policy and a separate ledger key") {
+			t.Fatalf("posting flags %v were not refused before reading credentials", postingFlags)
+		}
+	}
+}
+
 // withoutSince drops --since and its day from a command line.
 func withoutSince(cmdline []string) []string {
 	at := slices.Index(cmdline, "--since")

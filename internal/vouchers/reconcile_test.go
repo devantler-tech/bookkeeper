@@ -1,0 +1,319 @@
+package vouchers_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devantler-tech/bookkeeper/internal/mail"
+	"github.com/devantler-tech/bookkeeper/internal/numina"
+	"github.com/devantler-tech/bookkeeper/internal/posting"
+	"github.com/devantler-tech/bookkeeper/internal/vouchers"
+	"github.com/giraffesyo/pdf/pdftest"
+)
+
+func TestReconcileRetriesAVoucherWhenItsBankTransactionArrives(t *testing.T) {
+	t.Parallel()
+
+	const boxName = "Verified supplier vouchers"
+
+	box := &postingBox{fakeBox: newBox(), messages: nil}
+	box.folders = append(
+		box.folders,
+		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
+	)
+	box.addDocument("original", receiptPDF(""))
+
+	inbox := newInbox()
+	ledger := new(postingLedger)
+	opt := vouchers.Options{Folder: boxName, Since: firstDay(), Limit: 10}
+	sources := []vouchers.PostingSource{testPostingSource(t)}
+
+	reconcile := func(apply bool) vouchers.PostingSummary {
+		t.Helper()
+
+		summary, err := vouchers.Reconcile(t.Context(), box, inbox, ledger, opt, sources, apply)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return summary
+	}
+
+	preview := reconcile(false)
+	checkReconcile(t, preview.Pending, ledger, 0)
+
+	ledger.bankAvailable = true
+	inbox.duplicate = true
+
+	preview = reconcile(false)
+	checkReconcile(t, preview.Eligible, ledger, 0)
+
+	result := reconcile(true)
+	checkReconcile(t, result.Posted, ledger, 1)
+	result = reconcile(true)
+	checkReconcile(t, result.AlreadyPosted, ledger, 1)
+
+	box.addDocument("conflict", receiptPDF(" second document"))
+
+	result = reconcile(true)
+	checkReconcileCounts(t, result.Ambiguous, ledger, 2, 1)
+}
+
+func checkReconcile(t *testing.T, count int, ledger *postingLedger, wantWrites int) {
+	t.Helper()
+	checkReconcileCounts(t, count, ledger, 1, wantWrites)
+}
+
+func checkReconcileCounts(
+	t *testing.T,
+	count int,
+	ledger *postingLedger,
+	wantCount, wantWrites int,
+) {
+	t.Helper()
+
+	if count != wantCount || ledger.linked != wantWrites || ledger.booked != wantWrites {
+		t.Fatalf("outcomes, links, bookings = %d, %d, %d; want %d, %d, %d",
+			count, ledger.linked, ledger.booked, wantCount, wantWrites, wantWrites)
+	}
+}
+
+func TestReconcileHoldsOverlappingCardReceipts(t *testing.T) {
+	t.Parallel()
+
+	const boxName = "Verified supplier vouchers"
+
+	box := &postingBox{fakeBox: newBox(), messages: nil}
+	box.folders = append(
+		box.folders,
+		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
+	)
+	box.addDocument("original", receiptPDF(""))
+	box.addDocument("different-purchase", receiptPDFForReference("TEST-REF-99", ""))
+
+	source := testPostingSource(t)
+	source.Policy.AllowCardMatch = true
+	options := vouchers.Options{Folder: boxName, Since: firstDay(), Limit: 10}
+	ledger := &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+
+	got, err := vouchers.Reconcile(
+		t.Context(),
+		box,
+		newInbox(),
+		ledger,
+		options,
+		[]vouchers.PostingSource{source},
+		true,
+	)
+	if err != nil || got.Ambiguous != 2 || ledger.linked != 0 || ledger.booked != 0 {
+		t.Fatalf("reconcile overlapping card receipts = %+v, %v, links %d, posts %d",
+			got, err, ledger.linked, ledger.booked)
+	}
+}
+
+const (
+	syntheticSender  = "billing@supplier.example"
+	syntheticRef     = "TEST-REF-73"
+	postingCurrency  = "DKK"
+	bookedState      = "booked"
+	supplierFolderID = "supplier"
+)
+
+type postingBox struct {
+	*fakeBox
+
+	messages []mail.SupplierMessage
+}
+
+var errWrongFixtureFolder = errors.New("wrong test folder")
+
+func (box *postingBox) PostingCandidates(
+	_ context.Context, folder string, _ time.Time, _ int,
+) ([]mail.SupplierMessage, error) {
+	if folder != supplierFolderID {
+		return nil, errWrongFixtureFolder
+	}
+
+	return box.messages, nil
+}
+
+func (box *postingBox) addDocument(messageID string, data []byte) {
+	var message mail.SupplierMessage
+
+	message.ID = messageID
+	message.Subject = invoiceSubject
+	message.Attachments = []mail.Part{
+		part(messageID, "application/pdf", "test-receipt.pdf", len(data)),
+	}
+	message.From = []mail.Address{{Email: syntheticSender}}
+	box.blobs[messageID] = data
+	box.messages = append(box.messages, message)
+}
+
+func receiptPDF(extra string) []byte {
+	return receiptPDFForReference(syntheticRef, extra)
+}
+
+func receiptPDFForReference(ref, extra string) []byte {
+	const content = `BT
+/F1 12 Tf
+40 700 Td (Test Supplier) Tj
+0 -18 Td (Bill to: Test Company) Tj
+0 -18 Td (Reference: REFERENCE-VALUE) Tj
+0 -18 Td (Issued: 2026-03-01) Tj
+0 -18 Td (Total paid: 98.00 DKK) Tj
+0 -18 Td (Test fixture`
+
+	return pdftest.Build(
+		1, pdftest.Catalog(2), pdftest.Pages(3),
+		pdftest.Page(2, 4, "<< /Font << /F1 5 0 R >> >>"),
+		pdftest.Stream("", strings.Replace(content, "REFERENCE-VALUE", ref, 1)+extra+") Tj ET"),
+		pdftest.Helvetica(),
+	)
+}
+
+func testPostingSource(t *testing.T) vouchers.PostingSource {
+	t.Helper()
+
+	template, err := posting.NewReceiptTemplate(posting.ReceiptFields{
+		Issuer:      `(?m)^Test Supplier$`,
+		Recipient:   `(?m)^Bill to: Test Company$`,
+		Reference:   `(?m)^Reference: ([A-Z0-9-]+)$`,
+		IssuedDate:  `(?m)^Issued: ([0-9-]+)$`,
+		GrossAmount: `(?m)^Total paid: ([0-9.]+) [A-Z]{3}$`,
+		Currency:    `(?m)^Total paid: [0-9.]+ ([A-Z]{3})$`,
+		DateLayout:  "2006-01-02",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return vouchers.PostingSource{
+		Sender: syntheticSender, Template: template,
+		Policy: posting.SupplierPolicy{
+			ContactID:      "test-contact",
+			Counterparty:   "Test supplier",
+			ExpenseAccount: "test-expense",
+			ExpenseVAT:     "",
+			BankAccountID:  "test-bank",
+			MaxAmountMinor: 10_000,
+			AllowCardMatch: false,
+		},
+	}
+}
+
+type postingLedger struct {
+	bankAvailable  bool
+	linked, booked int
+}
+
+func (ledger *postingLedger) Attach(_ context.Context, _, _ string) error {
+	ledger.linked++
+
+	return nil
+}
+
+func (ledger *postingLedger) Book(_ context.Context, _ string) error {
+	ledger.booked++
+
+	return nil
+}
+
+func (ledger *postingLedger) Current(
+	_ context.Context, voucher posting.Voucher, policy posting.SupplierPolicy,
+) (posting.Candidate, error) {
+	var current posting.Candidate
+
+	if !ledger.bankAvailable {
+		return current, nil
+	}
+
+	current = testPostingCandidate(voucher, policy)
+	if ledger.linked > 0 {
+		current.Entry.Attachment = &numina.AttachmentLink{ID: voucher.AttachmentID}
+		current.Attachment.JournalEntryIDs = []string{current.Entry.ID}
+	}
+
+	if ledger.booked > 0 {
+		current.Entry.State = bookedState
+		current.Bank.JournalEntries[0].State = bookedState
+		current.Attachment.BookedAccountingYear = "2026"
+	}
+
+	return current, nil
+}
+
+func testPostingCandidate(
+	voucher posting.Voucher,
+	policy posting.SupplierPolicy,
+) posting.Candidate {
+	const (
+		paymentDay = "2026-03-02"
+		draft      = "draft"
+	)
+
+	return posting.Candidate{
+		UniqueMatch: true,
+		Voucher:     voucher,
+		Policy:      policy,
+		Bank: numina.BankTransaction{
+			ID:                  "test-bank-line",
+			AccountID:           policy.BankAccountID,
+			LedgerAccountNumber: 55000,
+			Date:                paymentDay,
+			Amount:              "-98.00",
+			Currency:            postingCurrency,
+			Counterparty:        policy.Counterparty,
+			PaymentReference:    syntheticRef,
+			State:               "reconciled",
+			AgentProcessing:     new(false),
+			JournalEntries:      []numina.JournalLink{{ID: "test-entry", State: draft}},
+		},
+		Entry: numina.JournalEntry{
+			ID:         "test-entry",
+			Date:       paymentDay,
+			ContactID:  policy.ContactID,
+			State:      draft,
+			Status:     "open",
+			InvoiceID:  "",
+			Attachment: nil,
+			Lines:      testPostingLines(policy.ExpenseAccount),
+		},
+		Attachment: numina.Attachment{
+			ID:                   voucher.AttachmentID,
+			Status:               "processed",
+			ContentSHA256:        voucher.SHA256,
+			FileCount:            1,
+			Empty:                new(false),
+			JournalEntryIDs:      []string{},
+			BookedAccountingYear: "",
+		},
+		Years: []numina.AccountingYear{
+			{Start: "2026-01-01", End: "2026-12-31", Closed: new(false)},
+		},
+	}
+}
+
+func testPostingLines(expenseAccount string) []numina.JournalLine {
+	return []numina.JournalLine{
+		{
+			AccountID:     expenseAccount,
+			AccountNumber: 3600,
+			VATCode:       nil,
+			Amount:        "98.00",
+			Currency:      postingCurrency,
+			Rate:          "1",
+		},
+		{
+			AccountID:     "test-ledger-bank",
+			AccountNumber: 55000,
+			VATCode:       nil,
+			Amount:        "-98.00",
+			Currency:      postingCurrency,
+			Rate:          "1",
+		},
+	}
+}

@@ -1,0 +1,126 @@
+package posting_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/devantler-tech/bookkeeper/internal/posting"
+)
+
+var errLostResponse = errors.New("synthetic transport failure")
+
+func TestAdvanceVerifiesAttachmentAndPosting(t *testing.T) {
+	t.Parallel()
+
+	ledger := fakeLedger{
+		current:   candidate(),
+		lookups:   0,
+		links:     0,
+		books:     0,
+		afterLink: nil,
+		bookError: nil,
+	}
+
+	got, err := posting.Advance(t.Context(), &ledger, ledger.current.Voucher, ledger.current.Policy)
+	if err != nil || got != posting.Posted {
+		t.Fatalf("Advance() = %v, %v; want Posted", got, err)
+	}
+
+	if ledger.lookups != 3 || ledger.links != 1 || ledger.books != 1 {
+		t.Fatalf(
+			"lookups, links, books = %d, %d, %d; want 3, 1, 1",
+			ledger.lookups,
+			ledger.links,
+			ledger.books,
+		)
+	}
+
+	got, err = posting.Advance(t.Context(), &ledger, ledger.current.Voucher, ledger.current.Policy)
+	if err != nil || got != posting.AlreadyPosted || ledger.links != 1 || ledger.books != 1 {
+		t.Fatalf(
+			"repeat Advance() = %v, %v, links %d, books %d",
+			got,
+			err,
+			ledger.links,
+			ledger.books,
+		)
+	}
+}
+
+func TestAdvanceDoesNotBookWhenLedgerChangedAfterLink(t *testing.T) {
+	t.Parallel()
+
+	ledger := fakeLedger{
+		current: candidate(), lookups: 0, links: 0, books: 0, bookError: nil,
+		afterLink: func(current *posting.Candidate) { current.Years[0].Closed = new(true) },
+	}
+
+	got, err := posting.Advance(t.Context(), &ledger, ledger.current.Voucher, ledger.current.Policy)
+	if err != nil || got != posting.Deferred || ledger.links != 1 || ledger.books != 0 {
+		t.Fatalf("Advance() = %v, %v, links %d, books %d", got, err, ledger.links, ledger.books)
+	}
+}
+
+func TestAdvanceRecoversLostPostingResponseByReadback(t *testing.T) {
+	t.Parallel()
+
+	ledger := fakeLedger{
+		current:   candidate(),
+		lookups:   0,
+		links:     0,
+		books:     0,
+		afterLink: nil,
+		bookError: errLostResponse,
+	}
+
+	got, err := posting.Advance(t.Context(), &ledger, ledger.current.Voucher, ledger.current.Policy)
+	if err != nil || got != posting.Posted || ledger.books != 1 {
+		t.Fatalf("Advance() = %v, %v, books %d", got, err, ledger.books)
+	}
+}
+
+type fakeLedger struct {
+	current   posting.Candidate
+	lookups   int
+	links     int
+	books     int
+	afterLink func(*posting.Candidate)
+	bookError error
+}
+
+func (ledger *fakeLedger) Current(
+	_ context.Context, _ posting.Voucher, _ posting.SupplierPolicy,
+) (posting.Candidate, error) {
+	ledger.lookups++
+
+	return ledger.current, nil
+}
+
+func (ledger *fakeLedger) Attach(_ context.Context, entryID, attachmentID string) error {
+	if entryID != ledger.current.Entry.ID || attachmentID != ledger.current.Attachment.ID {
+		return errLostResponse
+	}
+
+	ledger.links++
+	linkAttachment(&ledger.current)
+
+	if ledger.afterLink != nil {
+		ledger.afterLink(&ledger.current)
+	}
+
+	return nil
+}
+
+func (ledger *fakeLedger) Book(_ context.Context, entryID string) error {
+	if entryID != ledger.current.Entry.ID {
+		return errLostResponse
+	}
+
+	ledger.books++
+	ledger.current.Entry.State = booked
+	ledger.current.Bank.JournalEntries[0].State = booked
+	ledger.current.Attachment.BookedAccountingYear = "2026"
+
+	return ledger.bookError
+}

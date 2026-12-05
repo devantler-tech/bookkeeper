@@ -67,6 +67,36 @@
         }
       }
     },
+    "posting": {
+      "type": "object",
+      "required": ["mode", "existingSecretName", "policyKey", "ledgerTokenKey"],
+      "properties": {
+        "mode": {
+          "enum": ["disabled", "preview", "post"]
+        },
+        "existingSecretName": {
+          "type": "string"
+        },
+        "policyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ledgerTokenKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "if": {
+        "properties": {
+          "mode": { "enum": ["preview", "post"] }
+        }
+      },
+      "then": {
+        "properties": {
+          "existingSecretName": { "minLength": 1 }
+        }
+      }
+    },
     "limit": {
       "type": "integer",
       "minimum": 1,

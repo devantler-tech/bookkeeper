@@ -27,6 +27,9 @@ const (
 	methodResponseParts = 3
 	// fixedConditions counts a query's conditions besides its keywords: the mailbox and the time.
 	fixedConditions = 2
+	queryIDs        = "ids"
+	jmapName        = "name"
+	jmapProperties  = "properties"
 )
 
 var (
@@ -45,6 +48,7 @@ var (
 	errStatus         = errors.New("the mail server answered")
 	errUnreadable     = errors.New("the mail server's answer could not be read")
 	errTooLarge       = errors.New("the mail server's answer is too large")
+	errIncompleteMail = errors.New("posting requires the complete mail search window")
 )
 
 // Mailbox is a JMAP mailbox, which a mail program shows as a folder.
@@ -68,6 +72,18 @@ type Email struct {
 	ID          string `json:"id"`
 	Subject     string `json:"subject"`
 	Attachments []Part `json:"attachments"`
+}
+
+// SupplierMessage includes the sender address used to choose the voucher template.
+type SupplierMessage struct {
+	Email
+
+	From []Address `json:"from"`
+}
+
+// Address is the machine-readable email address provided by JMAP.
+type Address struct {
+	Email string `json:"email"`
 }
 
 // Client talks to one JMAP server as one user.
@@ -151,7 +167,7 @@ func (c *Client) Mailboxes(ctx context.Context) ([]Mailbox, error) {
 	err := c.call(
 		ctx,
 		"Mailbox/get",
-		map[string]any{"ids": nil, "properties": []string{"id", "name", "parentId", "role"}},
+		map[string]any{queryIDs: nil, jmapProperties: []string{"id", jmapName, "parentId", "role"}},
 		&out,
 	)
 
@@ -168,12 +184,29 @@ func (c *Client) Query(
 	skipKeywords []string,
 	limit int,
 ) ([]string, error) {
-	var out struct {
-		IDs []string `json:"ids"`
-	}
+	out, err := queryMail(ctx, c, mailboxID, since, skipKeywords, limit, false)
 
-	if c.maxObjectsInGet > 0 {
-		limit = min(limit, c.maxObjectsInGet)
+	return out.IDs, err
+}
+
+type queryResult struct {
+	IDs   []string `json:"ids"`
+	Total *int     `json:"total"`
+}
+
+func queryMail(
+	ctx context.Context,
+	client *Client,
+	mailboxID string,
+	since time.Time,
+	skipKeywords []string,
+	limit int,
+	calculateTotal bool,
+) (queryResult, error) {
+	var out queryResult
+
+	if client.maxObjectsInGet > 0 {
+		limit = min(limit, client.maxObjectsInGet)
 	}
 
 	// One condition holds one notKeyword, so an AND operator joins them (RFC 8620 section 5.5).
@@ -189,13 +222,86 @@ func (c *Client) Query(
 		conditions = append(conditions, map[string]any{"notKeyword": keyword})
 	}
 
-	err := c.call(ctx, "Email/query", map[string]any{
+	args := map[string]any{
 		"filter": map[string]any{"operator": "AND", "conditions": conditions},
 		"sort":   []any{map[string]any{"property": "receivedAt", "isAscending": true}},
 		"limit":  limit,
-	}, &out)
+	}
 
-	return out.IDs, err
+	if calculateTotal {
+		args["calculateTotal"] = true
+	}
+
+	err := client.call(ctx, "Email/query", args, &out)
+
+	return out, err
+}
+
+// PostingCandidates reads every message with an attachment in the configured time window.
+// The caller uses a folder populated by the trusted mail intake rules. Partial results
+// cannot establish whether a second voucher conflicts with the first.
+func (c *Client) PostingCandidates(
+	ctx context.Context,
+	mailboxID string,
+	since time.Time,
+	limit int,
+) ([]SupplierMessage, error) {
+	result, err := queryMail(ctx, c, mailboxID, since, nil, limit, true)
+	if err != nil {
+		return nil, err
+	}
+
+	if result.Total == nil || *result.Total != len(result.IDs) || len(result.IDs) > limit {
+		return nil, errIncompleteMail
+	}
+
+	if len(result.IDs) == 0 {
+		return nil, nil
+	}
+
+	var out struct {
+		List []SupplierMessage `json:"list"`
+	}
+
+	err = c.call(ctx, "Email/get", map[string]any{
+		queryIDs:         result.IDs,
+		jmapProperties:   []string{"id", "from", "attachments"},
+		"bodyProperties": []string{"blobId", "type", jmapName, "size"},
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+
+	if !completeMessages(result.IDs, out.List) {
+		return nil, errIncompleteMail
+	}
+
+	return out.List, nil
+}
+
+func completeMessages(ids []string, messages []SupplierMessage) bool {
+	if len(ids) != len(messages) {
+		return false
+	}
+
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || wanted[id] {
+			return false
+		}
+
+		wanted[id] = true
+	}
+
+	for _, message := range messages {
+		if !wanted[message.ID] {
+			return false
+		}
+
+		delete(wanted, message.ID)
+	}
+
+	return len(wanted) == 0
 }
 
 // Flag sets a keyword on one mail. Nothing else about the mail changes.
@@ -234,9 +340,9 @@ func (c *Client) Emails(ctx context.Context, ids []string) ([]Email, error) {
 	}
 
 	err := c.call(ctx, "Email/get", map[string]any{
-		"ids":            ids,
-		"properties":     []string{"id", "subject", "attachments"},
-		"bodyProperties": []string{"blobId", "type", "name", "size"},
+		queryIDs:         ids,
+		jmapProperties:   []string{"id", "subject", "attachments"},
+		"bodyProperties": []string{"blobId", "type", jmapName, "size"},
 	}, &out)
 
 	return out.List, err
