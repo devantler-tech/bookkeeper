@@ -59,6 +59,10 @@ bookkeeper collect-vouchers --mail-url https://mail.example.com --mail-user you@
   --mail-password-file ./mail-password --numina-token-file ./numina-api-key --since 2026-01-01
 ```
 
+For mounted settings, use `--mail-user-file` for the mailbox name and
+`--since-file` for the first collection day in `YYYY-MM-DD` format.
+Each file holds a single line. Choose one input form for each setting.
+
 ## What it needs
 
 - The mailbox's JMAP address and password.

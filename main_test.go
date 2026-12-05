@@ -495,6 +495,73 @@ func TestSinceMustBeADay(t *testing.T) {
 	}
 }
 
+func TestFileBackedCollectorSettings(t *testing.T) {
+	t.Parallel()
+
+	cmdline := withoutSince(args("https://m", "https://n", "password", "token"))
+	at := slices.Index(cmdline, "--mail-user")
+	cmdline = slices.Delete(cmdline, at, at+2)
+	cmdline = append(cmdline, "--mail-user-file", secret(t, "private-mailbox\n"))
+	cmdline = append(cmdline, "--since-file", secret(t, "2026-03-31\n"))
+
+	opts, err := parseFlags(cmdline[1:], io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = opts.validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if opts.mailUser != "private-mailbox" ||
+		opts.since != time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC) {
+		t.Fatal("the collector did not load both settings from files")
+	}
+}
+
+func TestRefusesConflictingFileBackedSettings(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"mail-user", "since"} {
+		cmdline := args(
+			"https://m",
+			"https://n",
+			"password",
+			"token",
+			"--"+name+"=",
+			"--"+name+"-file",
+			secret(t, "private-value"),
+		)
+
+		var out bytes.Buffer
+		if code := run(t.Context(), cmdline, &out, newHTTPClient()); code != 1 ||
+			!strings.Contains(
+				out.String(),
+				"--"+name+" and --"+name+"-file cannot be used together",
+			) ||
+			strings.Contains(out.String(), "private-value") {
+			t.Fatalf("the CLI did not refuse both forms of --%s with a safe diagnostic", name)
+		}
+	}
+}
+
+func TestRefusesInvalidFileBackedStartDate(t *testing.T) {
+	t.Parallel()
+
+	cmdline := withoutSince(args("https://m", "https://n", "password", "token"))
+	cmdline = append(cmdline, "--since-file", secret(t, "private-invalid-date\n"))
+
+	var out bytes.Buffer
+	if code := run(t.Context(), cmdline, &out, newHTTPClient()); code != 1 ||
+		!strings.Contains(
+			out.String(),
+			errSince.Error(),
+		) || strings.Contains(out.String(), "private-invalid-date") {
+		t.Fatal("the CLI did not refuse the invalid start date with a safe diagnostic")
+	}
+}
+
 func TestCheckURLAllowsHTTPOnlyToThisMachine(t *testing.T) {
 	t.Parallel()
 
