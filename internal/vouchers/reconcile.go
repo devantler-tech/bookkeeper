@@ -258,7 +258,8 @@ func examineAttachments(
 func markConflicts(purchases map[purchaseKey]purchase, currentKey purchaseKey, current *purchase) {
 	for key, existing := range purchases {
 		sameReference := key.bankAccount == currentKey.bankAccount &&
-			key.reference == currentKey.reference
+			key.reference == currentKey.reference &&
+			existing.policy.Counterparty == current.policy.Counterparty
 		sharedCardMatch := posting.CouldShareBankLine(
 			existing.evidence,
 			existing.policy,

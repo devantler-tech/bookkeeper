@@ -147,6 +147,31 @@ func TestReconcileHoldsOverlappingCardReceipts(t *testing.T) {
 	}
 }
 
+func TestReconcileAcceptsTheSameReferenceFromDistinctCounterparties(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	box.addDocument("second-supplier", receiptPDF(" another supplier's receipt"))
+
+	first := testPostingSource(t)
+	second := first
+	second.Sender = "receipts@other.example"
+	second.Policy.Counterparty = "Other supplier"
+	second.Policy.ContactID = "other-contact"
+	box.messages[1].From[0].Email = second.Sender
+	ledger := new(postingLedger)
+	ledger.bankAvailable = true
+	inbox := newInbox()
+
+	result, err := vouchers.Reconcile(
+		t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{first, second}, false,
+	)
+	if err != nil || result.Ambiguous != 0 || result.Eligible != 2 || len(inbox.uploads) != 2 {
+		t.Fatalf("distinct suppliers must keep both receipts: result %+v, uploads %d, err %v",
+			result, len(inbox.uploads), err)
+	}
+}
+
 const (
 	syntheticSender  = "billing@supplier.example"
 	syntheticRef     = "TEST-REF-73"
