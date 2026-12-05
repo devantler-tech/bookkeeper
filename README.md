@@ -68,12 +68,11 @@ bookkeeper collect-vouchers --mail-url https://mail.example.com --mail-user you@
 
 ## Attach and post ready vouchers
 
-Start with an isolated Numina sandbox and a JMAP folder populated by verified supplier intake
-rules. Check the authenticated sender before routing mail into that folder. Share only this
+Start with an isolated Numina sandbox and a JMAP folder for supplier receipts. Share only this
 folder with the collector account, grant read access without write access, and use a JMAP
 credential limited to session authentication, mailbox and message reads, message queries and blob
 downloads. Set `sourceAccountId` to the owner's account ID as shown in the collector's JMAP session.
-The sender on a JMAP message identifies the policy to use. Keep the folder and policy private.
+Keep the folder and policy private.
 
 Set `posting.mode=preview` and `posting.existingSecretName` to an existing Secret with
 `posting-policy.json` and `numina-ledger-key`. Both modes upload recognized vouchers into Numina's
@@ -118,8 +117,14 @@ posting, and the known supplier's accounting treatment. This synthetic example s
 ```
 
 The posting pass checks the exact PDF, supplier, purchase reference, bank line, existing draft,
-approved account and VAT code, and open accounting period. Set `allowCardMatch` only for an
-approved card merchant whose bank line omits the receipt reference. The shorter date window and
+approved account and VAT code, and open accounting period. Before uploading, Bookkeeper verifies
+the original message with DKIM. The signature must align with the configured sender's domain and
+cover the sender, MIME headers and complete body. The PDF downloaded through JMAP must match the
+decoded Base64 PDF in that signed message. Mail that fails these checks stays in the receipt folder.
+A temporary signing-key lookup failure stops the run and leaves matching for the next run.
+
+Set `allowCardMatch` only for an approved card merchant whose bank line omits the receipt reference.
+The shorter date window and
 the complete mail and bank scans must still yield one match. Foreign payments require Numina's
 draft to carry the original amount, currency and rate that reconcile to the bank debit in DKK.
 

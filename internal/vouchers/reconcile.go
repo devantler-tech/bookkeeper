@@ -15,7 +15,7 @@ import (
 
 var (
 	errPostingSource = errors.New(
-		"posting requires a named trusted folder, start date and unique supplier rules",
+		"posting requires a named receipt folder, start date and unique supplier rules",
 	)
 	errVoucherChanged = errors.New("voucher changed after it was examined")
 )
@@ -37,6 +37,12 @@ type PostingMailbox interface {
 		since time.Time,
 		limit int,
 	) ([]mail.SupplierMessage, error)
+	VerifiedPDFs(
+		ctx context.Context,
+		message mail.SupplierMessage,
+		sender string,
+		maxPDF int64,
+	) (map[[sha256.Size]byte]bool, error)
 	Download(ctx context.Context, part mail.Part, limit int64) ([]byte, error)
 }
 
@@ -167,7 +173,28 @@ func scanPurchases(
 			continue
 		}
 
-		err := examineAttachments(ctx, box, message.Attachments, profile, notBefore, purchases)
+		digests, err := box.VerifiedPDFs(ctx, message, profile.Sender, MaxBytes)
+		if errors.Is(err, mail.ErrUnverifiedSupplier) {
+			continue
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("verify supplier message: %w", err)
+		}
+
+		if len(digests) == 0 {
+			continue
+		}
+
+		err = examineAttachments(
+			ctx,
+			box,
+			message.Attachments,
+			digests,
+			profile,
+			notBefore,
+			purchases,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -180,6 +207,7 @@ func examineAttachments(
 	ctx context.Context,
 	box PostingMailbox,
 	parts []mail.Part,
+	digests map[[sha256.Size]byte]bool,
 	profile PostingSource,
 	notBefore string,
 	purchases map[purchaseKey]purchase,
@@ -193,6 +221,10 @@ func examineAttachments(
 		data, err := box.Download(ctx, part, MaxBytes)
 		if err != nil {
 			return fmt.Errorf("download voucher for matching: %w", err)
+		}
+
+		if !digests[sha256.Sum256(data)] {
+			continue
 		}
 
 		evidence, ok := profile.Template.ReadPDF(ctx, data)

@@ -30,6 +30,7 @@ const (
 	queryIDs        = "ids"
 	jmapName        = "name"
 	jmapProperties  = "properties"
+	jmapBlobID      = "blobId"
 )
 
 var (
@@ -80,7 +81,8 @@ type Email struct {
 type SupplierMessage struct {
 	Email
 
-	From []Address `json:"from"`
+	From   []Address `json:"from"`
+	BlobID string    `json:"blobId"`
 }
 
 // Address is the machine-readable email address provided by JMAP.
@@ -251,7 +253,7 @@ func queryMail(
 }
 
 // PostingCandidates reads every message with an attachment in the configured time window.
-// The caller uses a folder populated by the trusted mail intake rules. Partial results
+// The caller selects the receipt intake folder. Partial results
 // cannot establish whether a second voucher conflicts with the first.
 func (c *Client) PostingCandidates(
 	ctx context.Context,
@@ -278,8 +280,8 @@ func (c *Client) PostingCandidates(
 
 	err = c.call(ctx, "Email/get", map[string]any{
 		queryIDs:         result.IDs,
-		jmapProperties:   []string{"id", "from", "attachments"},
-		"bodyProperties": []string{"blobId", "type", jmapName, "size"},
+		jmapProperties:   []string{"id", jmapBlobID, "from", "attachments"},
+		"bodyProperties": []string{jmapBlobID, "type", jmapName, "size"},
 	}, &out)
 	if err != nil {
 		return nil, err
@@ -355,7 +357,7 @@ func (c *Client) Emails(ctx context.Context, ids []string) ([]Email, error) {
 	err := c.call(ctx, "Email/get", map[string]any{
 		queryIDs:         ids,
 		jmapProperties:   []string{"id", "subject", "attachments"},
-		"bodyProperties": []string{"blobId", "type", jmapName, "size"},
+		"bodyProperties": []string{jmapBlobID, "type", jmapName, "size"},
 	}, &out)
 
 	return out.List, err

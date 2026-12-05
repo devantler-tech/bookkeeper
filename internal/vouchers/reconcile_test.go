@@ -2,6 +2,7 @@ package vouchers_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"strings"
 	"testing"
@@ -13,6 +14,54 @@ import (
 	"github.com/devantler-tech/bookkeeper/internal/vouchers"
 	"github.com/giraffesyo/pdf/pdftest"
 )
+
+func TestReconcileKeepsAnUnsignedReceiptOutOfNumina(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	box.unverified = true
+	checkNoReceiptUploaded(t, box, options)
+}
+
+func TestReconcileRefusesAnAttachmentOutsideTheSignedMessage(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+
+	const unrelatedBlob = "different-pdf-blob"
+
+	data := receiptPDF(" different bytes")
+	box.blobs[unrelatedBlob] = data
+	box.messages[0].Attachments[0] = part(
+		unrelatedBlob,
+		"application/pdf",
+		"same-name.pdf",
+		len(data),
+	)
+	checkNoReceiptUploaded(t, box, options)
+}
+
+func checkNoReceiptUploaded(t *testing.T, box *postingBox, options vouchers.Options) {
+	t.Helper()
+
+	inbox := newInbox()
+	ledger := new(postingLedger)
+	ledger.bankAvailable = true
+
+	result, err := vouchers.Reconcile(
+		t.Context(),
+		box,
+		inbox,
+		ledger,
+		options,
+		[]vouchers.PostingSource{testPostingSource(t)},
+		true,
+	)
+	if err != nil || len(inbox.uploads) != 0 || result.Posted != 0 || ledger.linked != 0 {
+		t.Fatalf("unverified receipt reached Numina: uploads=%d links=%d posted=%d err=%v",
+			len(inbox.uploads), ledger.linked, result.Posted, err)
+	}
+}
 
 func TestReconcileRetriesAVoucherWhenItsBankTransactionArrives(t *testing.T) {
 	t.Parallel()
@@ -109,13 +158,14 @@ const (
 type postingBox struct {
 	*fakeBox
 
-	messages []mail.SupplierMessage
+	messages   []mail.SupplierMessage
+	unverified bool
 }
 
 func postingMailFixture() (*postingBox, vouchers.Options) {
 	const boxName = "Verified supplier vouchers"
 
-	box := &postingBox{fakeBox: newBox(), messages: nil}
+	box := &postingBox{fakeBox: newBox(), messages: nil, unverified: false}
 	box.folders = append(
 		box.folders,
 		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
@@ -123,6 +173,16 @@ func postingMailFixture() (*postingBox, vouchers.Options) {
 	box.addDocument("original", receiptPDF(""))
 
 	return box, vouchers.Options{Folder: boxName, Since: firstDay(), Limit: 10}
+}
+
+func (box *postingBox) VerifiedPDFs(
+	_ context.Context, message mail.SupplierMessage, _ string, _ int64,
+) (map[[sha256.Size]byte]bool, error) {
+	if box.unverified {
+		return nil, mail.ErrUnverifiedSupplier
+	}
+
+	return map[[sha256.Size]byte]bool{sha256.Sum256(box.blobs[message.ID]): true}, nil
 }
 
 var errWrongFixtureFolder = errors.New("wrong test folder")

@@ -46,6 +46,8 @@ linters:
           list-mode: strict
           allow:
             - $gostd
-            # This module's packages, plus the bounded local PDF text reader used for vouchers.
+            # Local PDF parsing and independent, domain-aligned DKIM verification of supplier mail.
             - github.com/devantler-tech/bookkeeper
             - github.com/giraffesyo/pdf$
+            - github.com/emersion/go-msgauth/dkim$
+            - golang.org/x/net/publicsuffix$
