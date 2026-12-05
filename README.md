@@ -69,17 +69,20 @@ bookkeeper collect-vouchers --mail-url https://mail.example.com --mail-user you@
 ## Attach and post ready vouchers
 
 Start with an isolated Numina sandbox and a JMAP folder populated by verified supplier intake
-rules. The rule must check the authenticated sender before routing mail into that folder. The
-sender on a JMAP message identifies the policy to use. Treat the posting folder and policy as
-private configuration.
+rules. Check the authenticated sender before routing mail into that folder. Share only this
+folder with the collector account, grant read access without write access, and use a JMAP
+credential limited to session authentication, mailbox and message reads, message queries and blob
+downloads. Set `sourceAccountId` to the owner's account ID as shown in the collector's JMAP session.
+The sender on a JMAP message identifies the policy to use. Keep the folder and policy private.
 
 Set `posting.mode=preview` and `posting.existingSecretName` to an existing Secret with
-`posting-policy.json` and `numina-ledger-key`. The usual voucher collector continues to upload
-files with its own API key. The preview checks the ledger and reports eligibility without
-changing drafts. When posting is configured, the upload key also needs `setup:read` so
-Bookkeeper can verify both API keys belong to the configured company before it uploads any
-voucher. The separate ledger key reads the company, transactions, journal, attachments and
-accounting years. Use draft-update and booking rights only for `posting.mode=post`.
+`posting-policy.json` and `numina-ledger-key`. Both modes upload recognized vouchers into Numina's
+voucher inbox for matching. Preview reports eligibility. Posting also links vouchers and books
+ready drafts. Both modes require that the owner's shared account be read-only and expose just the
+receipt folder. Use `posting.mode=disabled` for the regular upload-only collector. When posting or
+preview is configured, the upload key also needs `setup:read` so Bookkeeper can bind both API keys
+to the configured company. The separate ledger key reads the company, transactions, journal,
+attachments and accounting years. Use draft-update and booking rights only for `posting.mode=post`.
 
 The policy identifies the Numina company, the verified mail folder, the first day eligible for
 posting, and the known supplier's accounting treatment. This synthetic example shows the shape.
@@ -87,6 +90,7 @@ posting, and the known supplier's accounting treatment. This synthetic example s
 ```json
 {
   "companyId": "00000000-0000-4000-8000-000000000001",
+  "sourceAccountId": "shared-mail-owner-id",
   "trustedFolder": "Verified supplier vouchers",
   "startsOn": "2026-03-01",
   "suppliers": [
@@ -120,9 +124,9 @@ the complete mail and bank scans must still yield one match. Foreign payments re
 draft to carry the original amount, currency and rate that reconcile to the bank debit in DKK.
 
 Bookkeeper verifies the link in Numina before booking and verifies the booked voucher afterward.
-It rechecks recent receipts for up to 35 days, so a draft can become ready after the first upload.
-Ambiguous matches, conflicting documents, scanned PDFs and unsupported layouts remain available
-in Numina for review.
+It rechecks recent receipts for up to 35 days, giving drafts time to become ready. Ambiguous
+matches remain available for review. Conflicting documents, scanned PDFs and unsupported layouts
+remain in the receipt folder.
 
 Automatic attachment and posting use the strong revision returned by the draft read. Verify in
 the Numina sandbox that both write endpoints reject a stale revision with HTTP 412 before

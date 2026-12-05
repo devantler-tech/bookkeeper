@@ -36,6 +36,8 @@ var (
 	errSessionInvalid = errors.New("the mail session is not valid JSON")
 	errNoMailAccount  = errors.New("the mail session has no mail account")
 	errReadOnly       = errors.New("the mail account is read-only, so mail cannot be filed")
+	errSharedAccount  = errors.New("posting needs an explicitly shared, read-only mail account")
+	errSharedFolder   = errors.New("posting needs exactly one shared receipt folder")
 	errForeignSession = errors.New("the mail session points outside the configured server")
 	errNotAllowed     = errors.New("is not allowed")
 	errCreateDestroy  = errors.New("refusing to create or destroy mail")
@@ -92,6 +94,7 @@ type Client struct {
 	user        string
 	password    string
 	http        *http.Client
+	shared      *string
 	accountID   string
 	apiURL      string
 	downloadURL string
@@ -107,6 +110,7 @@ func New(base, user, password string, httpClient *http.Client) *Client {
 		user:     user,
 		password: password,
 		http:     httpClient,
+		shared:   nil,
 		// Connect fills these in from the JMAP session.
 		accountID:       "",
 		apiURL:          "",
@@ -115,7 +119,21 @@ func New(base, user, password string, httpClient *http.Client) *Client {
 	}
 }
 
-// Connect reads the JMAP session and selects the user's mail account.
+// NewShared reads a receipt folder shared by another account. The share must be read-only.
+func NewShared(base, user, password, account string, httpClient *http.Client) *Client {
+	client := New(base, user, password, httpClient)
+	client.shared = &account
+
+	return client
+}
+
+type sessionAccount struct {
+	IsReadOnly   bool                       `json:"isReadOnly"`
+	IsPersonal   *bool                      `json:"isPersonal"`
+	Capabilities map[string]json.RawMessage `json:"accountCapabilities"`
+}
+
+// Connect reads the JMAP session and selects the configured account.
 func (c *Client) Connect(ctx context.Context) error {
 	data, err := c.send(ctx, http.MethodGet, c.base+"/jmap/session", "", nil, maxSessionBytes)
 	if err != nil {
@@ -127,9 +145,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		APIURL          string                     `json:"apiUrl"`
 		DownloadURL     string                     `json:"downloadUrl"`
 		PrimaryAccounts map[string]string          `json:"primaryAccounts"`
-		Accounts        map[string]struct {
-			IsReadOnly bool `json:"isReadOnly"`
-		} `json:"accounts"`
+		Accounts        map[string]sessionAccount  `json:"accounts"`
 	}
 
 	err = json.Unmarshal(data, &session)
@@ -137,15 +153,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		return errSessionInvalid
 	}
 
-	account := session.PrimaryAccounts[capabilityMail]
-
-	entry, ok := session.Accounts[account]
-	if account == "" || !ok {
-		return errNoMailAccount
-	}
-
-	if entry.IsReadOnly {
-		return errReadOnly
+	account, err := c.selectAccount(session.PrimaryAccounts[capabilityMail], session.Accounts)
+	if err != nil {
+		return err
 	}
 
 	if !sameOrigin(c.base, session.APIURL) || !sameOrigin(c.base, session.DownloadURL) {
@@ -170,6 +180,9 @@ func (c *Client) Mailboxes(ctx context.Context) ([]Mailbox, error) {
 		map[string]any{queryIDs: nil, jmapProperties: []string{"id", jmapName, "parentId", "role"}},
 		&out,
 	)
+	if err == nil && c.shared != nil && (len(out.List) != 1 || out.List[0].ID == "") {
+		return nil, errSharedFolder
+	}
 
 	return out.List, err
 }
@@ -360,8 +373,38 @@ func (c *Client) Download(ctx context.Context, part Part, limit int64) ([]byte, 
 	return c.send(ctx, http.MethodGet, target, "", nil, limit)
 }
 
+func (c *Client) selectAccount(primary string, accounts map[string]sessionAccount) (string, error) {
+	if c.shared != nil {
+		account := *c.shared
+		entry := accounts[account]
+
+		_, canReadMail := entry.Capabilities[capabilityMail]
+		if account == primary || !entry.IsReadOnly || entry.IsPersonal == nil ||
+			*entry.IsPersonal || !canReadMail {
+			return "", errSharedAccount
+		}
+
+		return account, nil
+	}
+
+	entry, ok := accounts[primary]
+	if primary == "" || !ok {
+		return "", errNoMailAccount
+	}
+
+	if entry.IsReadOnly {
+		return "", errReadOnly
+	}
+
+	return primary, nil
+}
+
 // call runs one JMAP method on the selected account and decodes its arguments into out.
 func (c *Client) call(ctx context.Context, method string, args map[string]any, out any) error {
+	if c.shared != nil && method == "Email/set" {
+		return errReadOnly
+	}
+
 	err := checkCall(method, args)
 	if err != nil {
 		return err

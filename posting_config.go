@@ -29,7 +29,7 @@ var (
 	errPostingFlags  = errors.New("posting requires a posting policy and a separate ledger key")
 	errPostingFile   = errors.New("posting policy file cannot be read or is invalid")
 	errPostingPolicy = errors.New(
-		"posting policy is missing a company, trusted folder, start date or supplier rule",
+		"posting policy is missing a company, shared mail account, trusted folder, start date or supplier rule",
 	)
 	errPostingToken = errors.New("posting requires a separate valid Numina ledger key")
 )
@@ -74,10 +74,11 @@ func (p *postingFlags) validate() error {
 }
 
 type policyFile struct {
-	CompanyID     string         `json:"companyId"`
-	TrustedFolder string         `json:"trustedFolder"`
-	StartsOn      string         `json:"startsOn"`
-	Suppliers     []supplierRule `json:"suppliers"`
+	CompanyID       string         `json:"companyId"`
+	SourceAccountID string         `json:"sourceAccountId"`
+	TrustedFolder   string         `json:"trustedFolder"`
+	StartsOn        string         `json:"startsOn"`
+	Suppliers       []supplierRule `json:"suppliers"`
 }
 
 type supplierRule struct {
@@ -93,6 +94,7 @@ type supplierRule struct {
 }
 
 type postingRun struct {
+	account string
 	ledger  posting.NuminaLedger
 	options vouchers.Options
 	sources []vouchers.PostingSource
@@ -138,8 +140,11 @@ func preparePosting(
 	}
 
 	return postingRun{
-		ledger: posting.NuminaLedger{Ledger: client}, options: config,
-		sources: sources, apply: opts.posting.apply,
+		account: policy.SourceAccountID,
+		ledger:  posting.NuminaLedger{Ledger: client},
+		options: config,
+		sources: sources,
+		apply:   opts.posting.apply,
 	}, nil
 }
 
@@ -149,10 +154,6 @@ func (p *postingRun) reconcile(
 	inbox vouchers.Inbox,
 	log *slog.Logger,
 ) error {
-	if p.ledger.Ledger == nil {
-		return nil
-	}
-
 	summary, err := vouchers.Reconcile(ctx, box, inbox, p.ledger, p.options, p.sources, p.apply)
 
 	log.Info("voucher posting run", "applied", p.apply, "summary", summary)
@@ -190,7 +191,8 @@ func (p policyFile) prepare(
 	var opts vouchers.Options
 
 	start, err := time.Parse(dayLayout, p.StartsOn)
-	if err != nil || p.CompanyID == "" || len(p.Suppliers) == 0 ||
+	if err != nil || p.CompanyID == "" || strings.TrimSpace(p.SourceAccountID) == "" ||
+		len(p.Suppliers) == 0 ||
 		strings.TrimSpace(p.TrustedFolder) == "" {
 		return opts, nil, errPostingPolicy
 	}

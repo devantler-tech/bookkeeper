@@ -192,7 +192,6 @@ func collectVouchers(
 	httpClient *http.Client,
 	log *slog.Logger,
 ) int {
-	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	inbox := numina.New(opts.numinaURL, creds.numinaToken, httpClient)
 
 	posting, err := preparePosting(ctx, opts, creds, httpClient, inbox)
@@ -202,6 +201,22 @@ func collectVouchers(
 		return 1
 	}
 
+	if posting.account != "" {
+		box := mail.NewShared(
+			opts.mailURL, opts.mailUser, creds.mailPassword, posting.account, httpClient,
+		)
+
+		err := posting.reconcile(ctx, box, inbox, log)
+		if err != nil {
+			log.Error("voucher posting run stopped", "error", err.Error())
+
+			return 1
+		}
+
+		return 0
+	}
+
+	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	opt := vouchers.Options{Folder: opts.folder, Limit: opts.limit, Since: opts.since}
 
 	sum, err := vouchers.Collect(ctx, box, inbox, opt, log)
@@ -213,12 +228,7 @@ func collectVouchers(
 
 	log.Info("run finished", "summary", sum)
 
-	err = posting.reconcile(ctx, box, inbox, log)
-	if err != nil {
-		log.Error("voucher posting run stopped", "error", err.Error())
-	}
-
-	if sum.Failed > 0 || err != nil {
+	if sum.Failed > 0 {
 		return 1
 	}
 
