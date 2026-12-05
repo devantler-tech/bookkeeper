@@ -76,9 +76,10 @@ private configuration.
 Set `posting.mode=preview` and `posting.existingSecretName` to an existing Secret with
 `posting-policy.json` and `numina-ledger-key`. The usual voucher collector continues to upload
 files with its own API key. The preview checks the ledger and reports eligibility without
-changing drafts. The separate key needs to read the company, transactions, journal, attachments
-and accounting years. Use a company-scoped key with draft-update and booking rights only for
-`posting.mode=post`.
+changing drafts. When posting is configured, the upload key also needs `setup:read` so
+Bookkeeper can verify both API keys belong to the configured company before it uploads any
+voucher. The separate ledger key reads the company, transactions, journal, attachments and
+accounting years. Use draft-update and booking rights only for `posting.mode=post`.
 
 The policy identifies the Numina company, the verified mail folder, the first day eligible for
 posting, and the known supplier's accounting treatment. This synthetic example shows the shape.
@@ -122,3 +123,8 @@ Bookkeeper verifies the link in Numina before booking and verifies the booked vo
 It rechecks recent receipts for up to 35 days, so a draft can become ready after the first upload.
 Ambiguous matches, conflicting documents, scanned PDFs and unsupported layouts remain available
 in Numina for review.
+
+Automatic attachment and posting use the strong revision returned by the draft read. Verify in
+the Numina sandbox that both write endpoints reject a stale revision with HTTP 412 before
+enabling production posting. A changed draft is deferred until the next scan. If the API does
+not return a strong revision, the write stops.

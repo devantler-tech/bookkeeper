@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -147,6 +148,55 @@ func TestPostingFlagsRequireAnExplicitPolicyAndScopedToken(t *testing.T) {
 			!strings.Contains(output.String(), "posting policy and a separate ledger key") {
 			t.Fatalf("posting flags %v were not refused before reading credentials", postingFlags)
 		}
+	}
+}
+
+func TestPostingChecksBothCompaniesBeforeReadingMailOrUploading(t *testing.T) {
+	t.Parallel()
+
+	const (
+		expected = "00000000-0000-4000-8000-000000000101"
+		other    = "00000000-0000-4000-8000-000000000102"
+		uploader = "fixture-upload"
+		ledger   = "fixture-ledger"
+	)
+
+	var unexpected atomic.Int32
+
+	service := httptest.NewServer(
+		http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodGet || request.URL.Path != "/v1/company" {
+				unexpected.Add(1)
+				response.WriteHeader(http.StatusBadRequest)
+
+				return
+			}
+
+			company := expected
+			if request.Header.Get("Authorization") == "Bearer "+uploader {
+				company = other
+			}
+
+			jmaptest.WriteJSON(response, map[string]string{"id": company, "base_currency": "DKK"})
+		}),
+	)
+	defer service.Close()
+
+	policy := `{"companyId":"` + expected + `","trustedFolder":"Fixture","startsOn":"2026-03-01",
+"suppliers":[{"sender":"billing@supplier.example","counterparty":"Fixture","contactId":"a","expenseAccount":"b",
+"bankAccountId":"c","vatCode":"","maxAmountMinor":10000,"receipt":{"issuer":"From","recipient":"To",
+"reference":"Ref (.+)","issuedDate":"Date (.+)","grossAmount":"Gross (.+)","currency":"Currency (.+)",
+"dateLayout":"2006-01-02"}}]}`
+
+	var output bytes.Buffer
+
+	flags := args(service.URL, service.URL, secret(t, "fixture-mail"), secret(t, uploader),
+		"--posting-policy-file", secret(t, policy), "--numina-ledger-token-file", secret(t, ledger))
+
+	status := run(t.Context(), flags, &output, service.Client())
+	if status == 0 || unexpected.Load() != 0 ||
+		!strings.Contains(output.String(), "verify voucher upload company") {
+		t.Fatal("mismatched Numina companies must stop before reading or uploading mail")
 	}
 }
 

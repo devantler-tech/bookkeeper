@@ -106,7 +106,9 @@ func attachmentAction(entry numina.JournalEntry, attachment numina.Attachment) A
 }
 
 func matchBank(bank numina.BankTransaction, voucher Voucher, policy SupplierPolicy) bool {
-	return draftBankLine(bank, policy.BankAccountID) && matchPayment(bank, voucher, policy)
+	return draftBankLine(bank, policy.BankAccountID) &&
+		matchPayment(bank, voucher, policy) &&
+		withinPostingLimit(bank, policy.MaxAmountMinor)
 }
 
 func draftBankLine(bank numina.BankTransaction, bankAccountID string) bool {
@@ -127,11 +129,17 @@ func matchPayment(bank numina.BankTransaction, voucher Voucher, policy SupplierP
 
 	minor, ok := minorUnits(bank.Amount)
 
-	if !ok || minor >= 0 || minor < -policy.MaxAmountMinor {
+	if !ok || minor >= 0 {
 		return false
 	}
 
 	return voucher.Currency != localCurrency || minor == -voucher.AmountMinor
+}
+
+func withinPostingLimit(bank numina.BankTransaction, maximum int64) bool {
+	minor, ok := minorUnits(bank.Amount)
+
+	return ok && maximum > 0 && minor >= -maximum
 }
 
 func knownVoucherCurrency(currency string) bool {

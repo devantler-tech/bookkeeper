@@ -33,6 +33,7 @@ type JournalEntry struct {
 	ContactID  string          `json:"contact_id"`
 	Lines      []JournalLine   `json:"lines"`
 	Attachment *AttachmentLink `json:"attachment"`
+	Revision   string          `json:"-"` // The strong validator from the individual entry response.
 }
 
 // JournalLine is a debit or credit on the Numina entry.

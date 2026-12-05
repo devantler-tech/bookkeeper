@@ -207,13 +207,13 @@ type postingLedger struct {
 	linked, booked int
 }
 
-func (ledger *postingLedger) Attach(_ context.Context, _, _ string) error {
+func (ledger *postingLedger) Attach(_ context.Context, _ numina.JournalEntry, _ string) error {
 	ledger.linked++
 
 	return nil
 }
 
-func (ledger *postingLedger) Book(_ context.Context, _ string) error {
+func (ledger *postingLedger) Book(_ context.Context, _ numina.JournalEntry) error {
 	ledger.booked++
 
 	return nil
@@ -284,6 +284,7 @@ func testPostingCandidate(
 			Status:     "open",
 			InvoiceID:  "",
 			Attachment: nil,
+			Revision:   `"fixture-revision"`,
 			Lines:      testPostingLines(policy.ExpenseAccount),
 		},
 		Attachment: uploaded,

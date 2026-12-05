@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/devantler-tech/bookkeeper/internal/numina"
 	"github.com/devantler-tech/bookkeeper/internal/posting"
 )
 
@@ -80,6 +81,30 @@ func TestAdvanceRecoversLostPostingResponseByReadback(t *testing.T) {
 	}
 }
 
+func TestAdvanceDefersWhenNuminaRefusesAStaleBookingRevision(t *testing.T) {
+	t.Parallel()
+
+	ledger := fakeLedger{
+		current:   candidate(),
+		lookups:   0,
+		links:     0,
+		books:     0,
+		afterLink: nil,
+		bookError: numina.ErrDraftChanged,
+	}
+
+	got, err := posting.Advance(t.Context(), &ledger, ledger.current.Voucher, ledger.current.Policy)
+	if err != nil || got != posting.Deferred || ledger.books != 0 ||
+		ledger.current.Entry.State != draftState {
+		t.Fatalf(
+			"Advance() = %v, %v, bookings %d; want Deferred with no booking",
+			got,
+			err,
+			ledger.books,
+		)
+	}
+}
+
 type fakeLedger struct {
 	current   posting.Candidate
 	lookups   int
@@ -97,13 +122,19 @@ func (ledger *fakeLedger) Current(
 	return ledger.current, nil
 }
 
-func (ledger *fakeLedger) Attach(_ context.Context, entryID, attachmentID string) error {
-	if entryID != ledger.current.Entry.ID || attachmentID != ledger.current.Attachment.ID {
+func (ledger *fakeLedger) Attach(
+	_ context.Context,
+	entry numina.JournalEntry,
+	attachmentID string,
+) error {
+	if entry.ID != ledger.current.Entry.ID || attachmentID != ledger.current.Attachment.ID ||
+		entry.Revision != ledger.current.Entry.Revision {
 		return errLostResponse
 	}
 
 	ledger.links++
 	linkAttachment(&ledger.current)
+	ledger.current.Entry.Revision = `"fixture-revision-after-attach"`
 
 	if ledger.afterLink != nil {
 		ledger.afterLink(&ledger.current)
@@ -112,9 +143,10 @@ func (ledger *fakeLedger) Attach(_ context.Context, entryID, attachmentID string
 	return nil
 }
 
-func (ledger *fakeLedger) Book(_ context.Context, entryID string) error {
-	if entryID != ledger.current.Entry.ID {
-		return errLostResponse
+func (ledger *fakeLedger) Book(_ context.Context, entry numina.JournalEntry) error {
+	if entry.ID != ledger.current.Entry.ID || entry.Revision != ledger.current.Entry.Revision ||
+		errors.Is(ledger.bookError, numina.ErrDraftChanged) {
+		return numina.ErrDraftChanged
 	}
 
 	ledger.books++

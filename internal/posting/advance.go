@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/devantler-tech/bookkeeper/internal/numina"
 )
 
 var errBookingUnconfirmed = errors.New("posting and voucher confirmation is missing")
@@ -24,8 +26,8 @@ const (
 // Current must search for conflicting matches as well as for the one that might be ready.
 type Ledger interface {
 	Current(ctx context.Context, voucher Voucher, policy SupplierPolicy) (Candidate, error)
-	Attach(ctx context.Context, entryID, attachmentID string) error
-	Book(ctx context.Context, entryID string) error
+	Attach(ctx context.Context, entry numina.JournalEntry, attachmentID string) error
+	Book(ctx context.Context, entry numina.JournalEntry) error
 }
 
 // Advance moves one verified voucher as far as the current evidence allows. A lost write
@@ -56,7 +58,10 @@ func Advance(
 }
 
 func attachThenBook(ctx context.Context, ledger Ledger, before Candidate) (Outcome, error) {
-	writeErr := ledger.Attach(ctx, before.Entry.ID, before.Attachment.ID)
+	writeErr := ledger.Attach(ctx, before.Entry, before.Attachment.ID)
+	if errors.Is(writeErr, numina.ErrDraftChanged) {
+		return Deferred, nil
+	}
 
 	after, readErr := ledger.Current(ctx, before.Voucher, before.Policy)
 	if readErr != nil {
@@ -75,22 +80,21 @@ func attachThenBook(ctx context.Context, ledger Ledger, before Candidate) (Outco
 }
 
 func bookAndConfirm(ctx context.Context, ledger Ledger, before Candidate) (Outcome, error) {
-	writeErr := ledger.Book(ctx, before.Entry.ID)
+	writeErr := ledger.Book(ctx, before.Entry)
 
 	after, readErr := ledger.Current(ctx, before.Voucher, before.Policy)
-	if readErr != nil {
+	switch {
+	case errors.Is(writeErr, numina.ErrDraftChanged):
+		return Deferred, nil
+	case readErr != nil:
 		return Deferred, fmt.Errorf("confirm Numina posting: %w", readErr)
-	}
-
-	if sameRecords(before, after) && posted(after) {
+	case sameRecords(before, after) && posted(after):
 		return Posted, nil
-	}
-
-	if writeErr != nil {
+	case writeErr != nil:
 		return Deferred, fmt.Errorf("book Numina draft: %w", writeErr)
+	default:
+		return Deferred, errBookingUnconfirmed
 	}
-
-	return Deferred, errBookingUnconfirmed
 }
 
 func sameRecords(before, after Candidate) bool {

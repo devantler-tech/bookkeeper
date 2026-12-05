@@ -18,16 +18,24 @@ const (
 	bankPageLimit = 200
 	maxBankScan   = 2400
 	journalPath   = "/v1/journal-entries/"
+	entityTag     = "ETag"
 )
 
 var (
 	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	strongRevision    = regexp.MustCompile(`^"[\x21\x23-\x7e]{1,256}"$`)
 	errLedgerID       = errors.New("invalid Numina identifier")
 	errLedgerCompany  = errors.New("company or base currency did not match")
 	errLedgerPage     = errors.New("incomplete Numina bank transaction list")
 	errLedgerRefused  = errors.New("refused Numina ledger request")
 	errLedgerResponse = errors.New("invalid Numina ledger response")
 )
+
+// ErrDraftRevisionUnavailable means the provider did not return a usable strong validator.
+var ErrDraftRevisionUnavailable = errors.New("missing strong Numina draft revision")
+
+// ErrDraftChanged means Numina refused the write because the validated draft revision was stale.
+var ErrDraftChanged = errors.New("draft changed before the Numina write")
 
 // Ledger uses the independently scoped ledger API token. The inbox Client never uses this token.
 type Ledger struct {
@@ -151,13 +159,19 @@ func (c *Ledger) BankTransaction(ctx context.Context, id string) (BankTransactio
 }
 
 // JournalEntry returns the current draft or booked journal entry.
-func (c *Ledger) JournalEntry(ctx context.Context, id string) (JournalEntry, error) {
+func (c *Ledger) JournalEntry(ctx context.Context, entryID string) (JournalEntry, error) {
 	var entry JournalEntry
 
-	err := c.readRecord(ctx, journalPath, id, &entry)
-	if err == nil && entry.ID != id {
+	if !uuidPattern.MatchString(entryID) {
+		return entry, errLedgerID
+	}
+
+	revision, err := c.readWithRevision(ctx, journalPath+entryID, &entry)
+	if err == nil && entry.ID != entryID {
 		err = errLedgerResponse
 	}
+
+	entry.Revision = revision
 
 	return entry, err
 }
@@ -185,25 +199,25 @@ func (c *Ledger) AccountingYears(ctx context.Context) ([]AccountingYear, error) 
 	return periods.Years, err
 }
 
-// Attach sets only the already uploaded voucher on an existing draft.
-func (c *Ledger) Attach(ctx context.Context, entryID, attachmentID string) error {
-	if !uuidPattern.MatchString(entryID) || !uuidPattern.MatchString(attachmentID) {
+// Attach sets only the already uploaded voucher on the observed revision of an existing draft.
+func (c *Ledger) Attach(ctx context.Context, entry JournalEntry, attachmentID string) error {
+	if !uuidPattern.MatchString(entry.ID) || !uuidPattern.MatchString(attachmentID) {
 		return errLedgerID
 	}
 
 	body := []byte(`{"attachment_id":"` + attachmentID + `"}`)
-	_, err := c.call(ctx, http.MethodPut, journalPath+entryID, body)
+	_, err := c.call(ctx, http.MethodPut, journalPath+entry.ID, body, entry.Revision)
 
 	return err
 }
 
-// Book posts an existing draft. Numina treats a repeat on an already posted ID as a read.
-func (c *Ledger) Book(ctx context.Context, entryID string) error {
-	if !uuidPattern.MatchString(entryID) {
+// Book posts the observed draft revision, subject to Numina enforcing the write precondition.
+func (c *Ledger) Book(ctx context.Context, entry JournalEntry) error {
+	if !uuidPattern.MatchString(entry.ID) {
 		return errLedgerID
 	}
 
-	_, err := c.call(ctx, http.MethodPost, journalPath+entryID+"/book", nil)
+	_, err := c.call(ctx, http.MethodPost, journalPath+entry.ID+"/book", nil, entry.Revision)
 
 	return err
 }
@@ -217,20 +231,46 @@ func (c *Ledger) readRecord(ctx context.Context, path, id string, result any) er
 }
 
 func (c *Ledger) read(ctx context.Context, endpoint string, result any) error {
-	body, err := c.call(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return err
-	}
+	_, err := c.readWithRevision(ctx, endpoint, result)
 
-	err = json.Unmarshal(body, result)
-	if err != nil {
-		return errLedgerResponse
-	}
-
-	return nil
+	return err
 }
 
-func (c *Ledger) call(ctx context.Context, method, endpoint string, body []byte) ([]byte, error) {
+func (c *Ledger) readWithRevision(
+	ctx context.Context,
+	endpoint string,
+	result any,
+) (string, error) {
+	answer, err := c.call(ctx, http.MethodGet, endpoint, nil, "")
+	if err != nil {
+		return "", err
+	}
+
+	err = json.Unmarshal(answer.body, result)
+	if err != nil {
+		return "", errLedgerResponse
+	}
+
+	return answer.revision, nil
+}
+
+type ledgerAnswer struct {
+	body     []byte
+	revision string
+}
+
+func (c *Ledger) call(
+	ctx context.Context,
+	method, endpoint string,
+	body []byte,
+	revision string,
+) (ledgerAnswer, error) {
+	var answer ledgerAnswer
+
+	if method != http.MethodGet && !strongRevision.MatchString(revision) {
+		return answer, ErrDraftRevisionUnavailable
+	}
+
 	request, err := http.NewRequestWithContext(
 		ctx,
 		method,
@@ -238,11 +278,16 @@ func (c *Ledger) call(ctx context.Context, method, endpoint string, body []byte)
 		bytes.NewReader(body),
 	)
 	if err != nil {
-		return nil, errBadRequest
+		return answer, errBadRequest
 	}
 
 	request.Header.Set("Authorization", "Bearer "+c.token)
 	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Cache-Control", "no-cache")
+
+	if revision != "" {
+		request.Header.Set("If-Match", revision)
+	}
 
 	if len(body) > 0 {
 		request.Header.Set("Content-Type", "application/json")
@@ -250,18 +295,35 @@ func (c *Ledger) call(ctx context.Context, method, endpoint string, body []byte)
 
 	response, err := c.http.Do(request)
 	if err != nil {
-		return nil, errUnreachable
+		return answer, errUnreachable
 	}
 
 	defer func() { _ = response.Body.Close() }()
 
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w with HTTP status %d", errLedgerRefused, response.StatusCode)
+	return readLedgerAnswer(response)
+}
+
+func readLedgerAnswer(response *http.Response) (ledgerAnswer, error) {
+	var answer ledgerAnswer
+
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusPreconditionFailed:
+		return answer, ErrDraftChanged
+	default:
+		return answer, fmt.Errorf("%w with HTTP status %d", errLedgerRefused, response.StatusCode)
 	}
 
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes+1))
-	if err != nil || len(answer) > maxAnswerBytes {
-		return nil, errUnreadable
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes+1))
+	if err != nil || len(body) > maxAnswerBytes {
+		return answer, errUnreadable
+	}
+
+	answer.body = body
+	revisions := response.Header.Values(entityTag)
+
+	if len(revisions) == 1 && strongRevision.MatchString(revisions[0]) {
+		answer.revision = revisions[0]
 	}
 
 	return answer, nil

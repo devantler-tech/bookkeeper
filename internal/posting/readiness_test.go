@@ -21,6 +21,7 @@ const (
 	dkk          = "DKK"
 	bankCredit   = "-123.44"
 	booked       = "booked"
+	draftState   = "draft"
 )
 
 type readinessCase struct {
@@ -214,36 +215,40 @@ func candidate() posting.Candidate {
 			ID: bankID, AccountID: bankAccount, LedgerAccountNumber: 55000,
 			Date: "2026-03-03", Amount: bankCredit, Currency: dkk, Counterparty: counterparty,
 			PaymentReference: paymentRef, State: "reconciled", AgentProcessing: new(false),
-			JournalEntries: []numina.JournalLink{{ID: draftID, State: "draft"}},
+			JournalEntries: []numina.JournalLink{{ID: draftID, State: draftState}},
 		},
-		Entry: numina.JournalEntry{
-			ID: draftID, Date: "2026-03-03", ContactID: supplierID, State: "draft", Status: "open",
-			InvoiceID: "", Attachment: nil,
-			Lines: []numina.JournalLine{
-				{
-					AccountID:     expense,
-					AccountNumber: 3600,
-					VATCode:       new("I25"),
-					Amount:        "123.44",
-					Currency:      dkk,
-					Rate:          "1",
-				},
-				{
-					AccountID:     bankAccount,
-					AccountNumber: 55000,
-					VATCode:       nil,
-					Amount:        bankCredit,
-					Currency:      dkk,
-					Rate:          "1",
-				},
-			},
-		},
+		Entry: fixtureJournal(),
 		Attachment: numina.Attachment{
 			ID: documentID, Status: "processed", ContentSHA256: receiptHash, FileCount: 1,
 			Empty: new(false), JournalEntryIDs: []string{}, BookedAccountingYear: "",
 		},
 		Years: []numina.AccountingYear{
 			{Start: "2026-01-01", End: "2026-12-31", Closed: new(false)},
+		},
+	}
+}
+
+func fixtureJournal() numina.JournalEntry {
+	return numina.JournalEntry{
+		ID: draftID, Date: "2026-03-03", ContactID: supplierID, State: draftState, Status: "open",
+		InvoiceID: "", Attachment: nil, Revision: `"fixture-revision-before-attach"`,
+		Lines: []numina.JournalLine{
+			{
+				AccountID:     expense,
+				AccountNumber: 3600,
+				VATCode:       new("I25"),
+				Amount:        "123.44",
+				Currency:      dkk,
+				Rate:          "1",
+			},
+			{
+				AccountID:     bankAccount,
+				AccountNumber: 55000,
+				VATCode:       nil,
+				Amount:        bankCredit,
+				Currency:      dkk,
+				Rate:          "1",
+			},
 		},
 	}
 }

@@ -92,43 +92,70 @@ type supplierRule struct {
 	Receipt        posting.ReceiptFields `json:"receipt"`
 }
 
-func reconcileConfigured(
+type postingRun struct {
+	ledger  posting.NuminaLedger
+	options vouchers.Options
+	sources []vouchers.PostingSource
+	apply   bool
+}
+
+func preparePosting(
 	ctx context.Context,
 	opts options,
 	creds credentials,
 	httpClient *http.Client,
-	box vouchers.PostingMailbox,
-	inbox vouchers.Inbox,
-	log *slog.Logger,
-) error {
+	inbox *numina.Client,
+) (postingRun, error) {
+	var disabled postingRun
+
 	if opts.posting.policyPath == "" {
-		return nil
+		return disabled, nil
 	}
 
 	policy, err := readPostingPolicy(opts.posting.policyPath)
 	if err != nil {
-		return err
+		return disabled, err
 	}
 
 	config, sources, err := policy.prepare(opts.limit, time.Now())
 	if err != nil {
-		return err
+		return disabled, err
 	}
 
 	token, err := readSecret(opts.posting.tokenPath)
 	if err != nil || token == creds.numinaToken || strings.ContainsAny(token, " \t") {
-		return errPostingToken
+		return disabled, errPostingToken
+	}
+
+	err = inbox.VerifyCompany(ctx, policy.CompanyID)
+	if err != nil {
+		return disabled, fmt.Errorf("verify voucher upload company: %w", err)
 	}
 
 	client, err := numina.OpenLedger(ctx, opts.numinaURL, token, policy.CompanyID, httpClient)
 	if err != nil {
-		return fmt.Errorf("open the configured ledger: %w", err)
+		return disabled, fmt.Errorf("open the configured ledger: %w", err)
 	}
 
-	ledger := posting.NuminaLedger{Ledger: client}
-	summary, err := vouchers.Reconcile(ctx, box, inbox, ledger, config, sources, opts.posting.apply)
+	return postingRun{
+		ledger: posting.NuminaLedger{Ledger: client}, options: config,
+		sources: sources, apply: opts.posting.apply,
+	}, nil
+}
 
-	log.Info("voucher posting run", "applied", opts.posting.apply, "summary", summary)
+func (p *postingRun) reconcile(
+	ctx context.Context,
+	box vouchers.PostingMailbox,
+	inbox vouchers.Inbox,
+	log *slog.Logger,
+) error {
+	if p.ledger.Ledger == nil {
+		return nil
+	}
+
+	summary, err := vouchers.Reconcile(ctx, box, inbox, p.ledger, p.options, p.sources, p.apply)
+
+	log.Info("voucher posting run", "applied", p.apply, "summary", summary)
 
 	if err != nil {
 		return fmt.Errorf("reconcile emailed vouchers: %w", err)

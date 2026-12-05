@@ -194,6 +194,14 @@ func collectVouchers(
 ) int {
 	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	inbox := numina.New(opts.numinaURL, creds.numinaToken, httpClient)
+
+	posting, err := preparePosting(ctx, opts, creds, httpClient, inbox)
+	if err != nil {
+		log.Error("voucher posting configuration refused", "error", err.Error())
+
+		return 1
+	}
+
 	opt := vouchers.Options{Folder: opts.folder, Limit: opts.limit, Since: opts.since}
 
 	sum, err := vouchers.Collect(ctx, box, inbox, opt, log)
@@ -205,7 +213,7 @@ func collectVouchers(
 
 	log.Info("run finished", "summary", sum)
 
-	err = reconcileConfigured(ctx, opts, creds, httpClient, box, inbox, log)
+	err = posting.reconcile(ctx, box, inbox, log)
 	if err != nil {
 		log.Error("voucher posting run stopped", "error", err.Error())
 	}
