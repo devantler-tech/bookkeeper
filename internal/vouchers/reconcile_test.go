@@ -17,18 +17,10 @@ import (
 func TestReconcileRetriesAVoucherWhenItsBankTransactionArrives(t *testing.T) {
 	t.Parallel()
 
-	const boxName = "Verified supplier vouchers"
-
-	box := &postingBox{fakeBox: newBox(), messages: nil}
-	box.folders = append(
-		box.folders,
-		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
-	)
-	box.addDocument("original", receiptPDF(""))
+	box, opt := postingMailFixture()
 
 	inbox := newInbox()
 	ledger := new(postingLedger)
-	opt := vouchers.Options{Folder: boxName, Since: firstDay(), Limit: 10}
 	sources := []vouchers.PostingSource{testPostingSource(t)}
 
 	reconcile := func(apply bool) vouchers.PostingSummary {
@@ -84,19 +76,11 @@ func checkReconcileCounts(
 func TestReconcileHoldsOverlappingCardReceipts(t *testing.T) {
 	t.Parallel()
 
-	const boxName = "Verified supplier vouchers"
-
-	box := &postingBox{fakeBox: newBox(), messages: nil}
-	box.folders = append(
-		box.folders,
-		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
-	)
-	box.addDocument("original", receiptPDF(""))
+	box, options := postingMailFixture()
 	box.addDocument("different-purchase", receiptPDFForReference("TEST-REF-99", ""))
 
 	source := testPostingSource(t)
 	source.Policy.AllowCardMatch = true
-	options := vouchers.Options{Folder: boxName, Since: firstDay(), Limit: 10}
 	ledger := &postingLedger{bankAvailable: true, linked: 0, booked: 0}
 
 	got, err := vouchers.Reconcile(
@@ -126,6 +110,19 @@ type postingBox struct {
 	*fakeBox
 
 	messages []mail.SupplierMessage
+}
+
+func postingMailFixture() (*postingBox, vouchers.Options) {
+	const boxName = "Verified supplier vouchers"
+
+	box := &postingBox{fakeBox: newBox(), messages: nil}
+	box.folders = append(
+		box.folders,
+		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
+	)
+	box.addDocument("original", receiptPDF(""))
+
+	return box, vouchers.Options{Folder: boxName, Since: firstDay(), Limit: 10}
 }
 
 var errWrongFixtureFolder = errors.New("wrong test folder")
@@ -255,6 +252,13 @@ func testPostingCandidate(
 		draft      = "draft"
 	)
 
+	var uploaded numina.Attachment
+
+	uploaded.ID, uploaded.ContentSHA256 = voucher.AttachmentID, voucher.SHA256
+	uploaded.Status, uploaded.FileCount = "processed", 1
+	uploaded.Empty = new(false)
+	uploaded.JournalEntryIDs = make([]string, 0)
+
 	return posting.Candidate{
 		UniqueMatch: true,
 		Voucher:     voucher,
@@ -282,15 +286,7 @@ func testPostingCandidate(
 			Attachment: nil,
 			Lines:      testPostingLines(policy.ExpenseAccount),
 		},
-		Attachment: numina.Attachment{
-			ID:                   voucher.AttachmentID,
-			Status:               "processed",
-			ContentSHA256:        voucher.SHA256,
-			FileCount:            1,
-			Empty:                new(false),
-			JournalEntryIDs:      []string{},
-			BookedAccountingYear: "",
-		},
+		Attachment: uploaded,
 		Years: []numina.AccountingYear{
 			{Start: "2026-01-01", End: "2026-12-31", Closed: new(false)},
 		},
