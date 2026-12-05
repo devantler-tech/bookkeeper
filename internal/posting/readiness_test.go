@@ -92,11 +92,15 @@ func TestVoucherJournalMatch(t *testing.T) {
 
 	checkReadiness(t, []readinessCase{
 		{"mismatched expense account", func(c *posting.Candidate) {
+			linkAttachment(c)
 			c.Entry.Lines[0].AccountID = supplierID
 		}, posting.Hold},
 		{
 			"VAT treatment differs",
-			func(c *posting.Candidate) { c.Entry.Lines[0].VATCode = nil },
+			func(c *posting.Candidate) {
+				linkAttachment(c)
+				c.Entry.Lines[0].VATCode = nil
+			},
 			posting.Hold,
 		},
 		{"fraction of a cent", func(c *posting.Candidate) {
@@ -109,6 +113,12 @@ func TestVoucherJournalMatch(t *testing.T) {
 		},
 		{"year closed", func(c *posting.Candidate) { c.Years[0].Closed = new(true) }, posting.Hold},
 		{"year missing", func(c *posting.Candidate) { c.Years = nil }, posting.Hold},
+		{"draft names a different supplier", func(c *posting.Candidate) {
+			c.Entry.ContactID = draftID
+		}, posting.Hold},
+		{"uncoded local draft with an exact bank match", func(c *posting.Candidate) {
+			c.Entry.ContactID, c.Entry.Lines = "", nil
+		}, posting.Attach},
 	})
 }
 
@@ -130,6 +140,10 @@ func TestVoucherCardAndForeignCurrencyMatch(t *testing.T) {
 		{"converted total differs from bank", func(c *posting.Candidate) {
 			useForeignCurrency(c)
 			c.Entry.Lines[0].Rate = "6.79"
+		}, posting.Hold},
+		{"uncoded foreign draft lacks conversion evidence", func(c *posting.Candidate) {
+			useForeignCurrency(c)
+			c.Entry.ContactID, c.Entry.Lines = "", nil
 		}, posting.Hold},
 	})
 }

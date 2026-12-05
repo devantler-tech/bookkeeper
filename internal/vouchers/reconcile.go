@@ -52,6 +52,7 @@ type PostingSummary struct {
 	Pending       int `json:"vouchersPending"`
 	Ambiguous     int `json:"vouchersAmbiguous"`
 	Eligible      int `json:"vouchersEligible"`
+	Attached      int `json:"vouchersAttachedAwaitingApproval"`
 	Posted        int `json:"vouchersPosted"`
 	AlreadyPosted int `json:"vouchersAlreadyPosted"`
 }
@@ -338,6 +339,8 @@ func reconcilePurchase(
 	switch outcome {
 	case posting.Posted:
 		summary.Posted++
+	case posting.Attached:
+		summary.Attached++
 	case posting.AlreadyPosted:
 		summary.AlreadyPosted++
 	case posting.Deferred:
@@ -358,10 +361,10 @@ func previewPurchase(
 		return fmt.Errorf("preview voucher: %w", err)
 	}
 
-	if posting.NextAction(current) == posting.Hold {
-		summary.Pending++
-	} else {
+	if posting.ReadyToPost(current) {
 		summary.Eligible++
+	} else {
+		summary.Pending++
 	}
 
 	return nil

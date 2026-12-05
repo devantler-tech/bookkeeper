@@ -20,6 +20,7 @@ const (
 	maxCardDelay      = 4 * 24 * time.Hour
 	minorUnitsPerDKK  = 100
 	halfDenominator   = 2
+	draftPaymentLines = 2
 )
 
 // Action is the next operation supported by the current evidence.
@@ -75,21 +76,33 @@ type Candidate struct {
 	Years       []numina.AccountingYear
 }
 
-// NextAction checks the exact voucher, bank line, draft, ledger lines and open accounting period.
-// Attachment and posting require separate readbacks so a successful upload or link cannot
-// stand in for the actual draft holding the right voucher.
+// NextAction links a voucher when the draft's transaction is confirmed. Booking also requires
+// the approved supplier and ledger coding. Each write requires its own readback.
 func NextAction(candidate Candidate) Action {
 	if !candidate.UniqueMatch || !matchBank(candidate.Bank, candidate.Voucher, candidate.Policy) {
 		return Hold
 	}
 
-	if !matchDraft(candidate.Entry, candidate.Bank, candidate.Voucher, candidate.Policy) ||
+	if !matchDraftPayment(candidate.Entry, candidate.Bank, candidate.Voucher, candidate.Policy) ||
 		!openPeriod(candidate.Entry.Date, candidate.Years) ||
 		!matchAttachment(candidate.Attachment, candidate.Voucher) {
 		return Hold
 	}
 
-	return attachmentAction(candidate.Entry, candidate.Attachment)
+	action := attachmentAction(candidate.Entry, candidate.Attachment)
+	if action == Book && !approvedCoding(candidate.Entry, candidate.Bank, candidate.Policy) {
+		return Hold
+	}
+
+	return action
+}
+
+// ReadyToPost reports whether the draft can be booked once the exact voucher is linked.
+func ReadyToPost(candidate Candidate) bool {
+	action := NextAction(candidate)
+
+	return action == Book ||
+		(action == Attach && approvedCoding(candidate.Entry, candidate.Bank, candidate.Policy))
 }
 
 func attachmentAction(entry numina.JournalEntry, attachment numina.Attachment) Action {
@@ -195,23 +208,30 @@ func CouldShareBankLine(
 		nearInvoiceDate(first.Date, second.Date, right.paymentDelay())
 }
 
-func matchDraft(
+func matchDraftPayment(
 	entry numina.JournalEntry,
 	bank numina.BankTransaction,
 	voucher Voucher,
 	policy SupplierPolicy,
 ) bool {
 	if !openBankDraft(entry, bank.JournalEntries[0], bank.Date) ||
-		entry.ContactID == "" || entry.ContactID != policy.ContactID || len(entry.Lines) != 2 {
+		(entry.ContactID != "" && entry.ContactID != policy.ContactID) {
 		return false
 	}
 
-	first, second := entry.Lines[0], entry.Lines[1]
-	if first.AccountNumber == bank.LedgerAccountNumber {
-		first, second = second, first
+	// An uncoded local draft can use the amount on its sole matching bank line.
+	// Foreign receipts still need the original amount and currency rate from the draft.
+	if len(entry.Lines) == 0 {
+		return voucher.Currency == localCurrency
 	}
 
-	return matchLedgerLines(first, second, bank, voucher, policy)
+	if len(entry.Lines) != draftPaymentLines {
+		return false
+	}
+
+	expense, credit := paymentLines(entry, bank.LedgerAccountNumber)
+
+	return matchLedgerPayment(expense, credit, bank, voucher)
 }
 
 func openBankDraft(entry numina.JournalEntry, link numina.JournalLink, bankDate string) bool {
@@ -221,19 +241,46 @@ func openBankDraft(entry numina.JournalEntry, link numina.JournalLink, bankDate 
 		entry.InvoiceID == ""
 }
 
-func matchLedgerLines(
+func approvedCoding(
+	entry numina.JournalEntry,
+	bank numina.BankTransaction,
+	policy SupplierPolicy,
+) bool {
+	if entry.ContactID == "" || entry.ContactID != policy.ContactID ||
+		len(entry.Lines) != draftPaymentLines {
+		return false
+	}
+
+	expense, _ := paymentLines(entry, bank.LedgerAccountNumber)
+
+	return expense.AccountID != "" && expense.AccountNumber > 0 &&
+		expense.AccountID == policy.ExpenseAccount && vatMatches(expense, policy.ExpenseVAT)
+}
+
+func paymentLines(
+	entry numina.JournalEntry,
+	bankAccountNumber int,
+) (numina.JournalLine, numina.JournalLine) {
+	first, second := entry.Lines[0], entry.Lines[1]
+	if first.AccountNumber == bankAccountNumber {
+		return second, first
+	}
+
+	return first, second
+}
+
+func matchLedgerPayment(
 	expense, credit numina.JournalLine,
 	bank numina.BankTransaction,
 	voucher Voucher,
-	policy SupplierPolicy,
 ) bool {
-	if expense.AccountID != policy.ExpenseAccount ||
-		expense.AccountNumber == bank.LedgerAccountNumber ||
+	if expense.AccountNumber == bank.LedgerAccountNumber ||
 		credit.AccountNumber != bank.LedgerAccountNumber {
 		return false
 	}
 
-	if !lineMatches(expense, voucher.AmountMinor, voucher.Currency, policy.ExpenseVAT) {
+	expenseAmount, amountOK := minorUnits(expense.Amount)
+	if !amountOK || expenseAmount != voucher.AmountMinor || expense.Currency != voucher.Currency {
 		return false
 	}
 
@@ -245,15 +292,18 @@ func matchLedgerLines(
 }
 
 func lineMatches(line numina.JournalLine, amount int64, currency, vatCode string) bool {
-	gotVAT := ""
-	if line.VATCode != nil {
-		gotVAT = *line.VATCode
-	}
-
 	gotAmount, amountOK := minorUnits(line.Amount)
 
 	return line.AccountID != "" && line.AccountNumber > 0 && line.Currency == currency &&
-		amountOK && gotAmount == amount && gotVAT == vatCode
+		amountOK && gotAmount == amount && vatMatches(line, vatCode)
+}
+
+func vatMatches(line numina.JournalLine, vatCode string) bool {
+	if line.VATCode == nil {
+		return vatCode == ""
+	}
+
+	return *line.VATCode == vatCode
 }
 
 func localRate(number json.Number) bool {

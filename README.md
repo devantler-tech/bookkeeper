@@ -128,10 +128,11 @@ The shorter date window and
 the complete mail and bank scans must still yield one match. Foreign payments require Numina's
 draft to carry the original amount, currency and rate that reconcile to the bank debit in DKK.
 
-Bookkeeper verifies the link in Numina before booking and verifies the booked voucher afterward.
-It rechecks recent receipts for up to 35 days, giving drafts time to become ready. Ambiguous
-matches remain available for review. Conflicting documents, scanned PDFs and unsupported layouts
-remain in the receipt folder.
+Bookkeeper verifies the link in Numina. It can attach a receipt to an unambiguous draft while the
+supplier, account or VAT coding awaits review. Booking requires the approved coding and a fresh
+read of the attached draft. Bookkeeper verifies the booked voucher afterward and rechecks recent
+receipts for up to 35 days, giving drafts time to become ready. Ambiguous matches remain available
+for review. Conflicting documents, scanned PDFs and unsupported layouts remain in the receipt folder.
 
 Automatic attachment and posting use the strong revision returned by the draft read. Verify in
 the Numina sandbox that both write endpoints reject a stale revision with HTTP 412 before

@@ -11,6 +11,39 @@ import (
 
 var errLostResponse = errors.New("synthetic transport failure")
 
+func TestAdvanceAttachesBeforeTheDraftIsReadyToBook(t *testing.T) {
+	t.Parallel()
+
+	ledger := fakeLedger{
+		current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil, bookError: nil,
+	}
+	ledger.current.Entry.Lines[0].AccountID = ""
+
+	advanceAndCheck(t, &ledger, posting.Attached, 1, 0)
+	advanceAndCheck(t, &ledger, posting.Deferred, 1, 0)
+
+	ledger.current.Entry.Lines[0].AccountID = ledger.current.Policy.ExpenseAccount
+
+	advanceAndCheck(t, &ledger, posting.Posted, 1, 1)
+}
+
+func advanceAndCheck(t *testing.T, ledger *fakeLedger, want posting.Outcome, links, books int) {
+	t.Helper()
+
+	result, err := posting.Advance(
+		t.Context(),
+		ledger,
+		ledger.current.Voucher,
+		ledger.current.Policy,
+	)
+	if err != nil || result != want || ledger.links != links || ledger.books != books {
+		t.Fatalf(
+			"outcome %v, links %d, posts %d, error %v; want outcome %v, links %d, posts %d",
+			result, ledger.links, ledger.books, err, want, links, books,
+		)
+	}
+}
+
 func TestAdvanceVerifiesAttachmentAndPosting(t *testing.T) {
 	t.Parallel()
 
@@ -58,7 +91,7 @@ func TestAdvanceDoesNotBookWhenLedgerChangedAfterLink(t *testing.T) {
 	}
 
 	got, err := posting.Advance(t.Context(), &ledger, ledger.current.Voucher, ledger.current.Policy)
-	if err != nil || got != posting.Deferred || ledger.links != 1 || ledger.books != 0 {
+	if err != nil || got != posting.Attached || ledger.links != 1 || ledger.books != 0 {
 		t.Fatalf("Advance() = %v, %v, links %d, books %d", got, err, ledger.links, ledger.books)
 	}
 }

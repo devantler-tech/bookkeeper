@@ -20,6 +20,8 @@ const (
 	AlreadyPosted
 	// Posted means this pass confirmed its posting in Numina.
 	Posted
+	// Attached confirms the exact voucher link while leaving the draft for review.
+	Attached
 )
 
 // Ledger provides a fresh view of the matching bank line, draft, voucher and accounting period.
@@ -68,8 +70,13 @@ func attachThenBook(ctx context.Context, ledger Ledger, before Candidate) (Outco
 		return Deferred, fmt.Errorf("confirm Numina attachment: %w", readErr)
 	}
 
-	if sameRecords(before, after) && NextAction(after) == Book {
-		return bookAndConfirm(ctx, ledger, after)
+	if sameRecords(before, after) && matchAttachment(after.Attachment, before.Voucher) &&
+		attachmentAction(after.Entry, after.Attachment) == Book {
+		if NextAction(after) == Book {
+			return bookAndConfirm(ctx, ledger, after)
+		}
+
+		return Attached, nil
 	}
 
 	if writeErr != nil {
