@@ -205,80 +205,93 @@ func TestReconcileHoldsOverlappingCardReceipts(t *testing.T) {
 	}
 }
 
-func TestReconcileAcceptsTheSameReferenceFromDistinctCounterparties(t *testing.T) {
+type supplierScenario struct {
+	name         string
+	pdfNote      string
+	counterparty string
+	contactID    string
+	post         bool
+	uploads      int
+	eligible     int
+	ambiguous    int
+	posted       int
+}
+
+func TestReconcileDistinguishesVouchersAndSupplierRules(t *testing.T) {
 	t.Parallel()
-
-	box, options := postingMailFixture()
-	box.addDocument("second-supplier", receiptPDF(" another supplier's receipt"))
-
 	first := testPostingSource(t)
-	second := first
-	second.Sender = otherSender
-	second.Policy.Counterparty = "Other supplier"
-	second.Policy.ContactID = "other-contact"
-	box.messages[1].From[0].Email = second.Sender
-	ledger := new(postingLedger)
-	ledger.bankAvailable = true
-	inbox := newInbox()
+	cases := []supplierScenario{
+		{
+			name:         "same reference on distinct suppliers' receipts",
+			pdfNote:      " another supplier's receipt",
+			counterparty: "Other supplier",
+			contactID:    "other-contact",
+			post:         false,
+			uploads:      2,
+			eligible:     2,
+			ambiguous:    0,
+			posted:       0,
+		},
+		{
+			name:    "same PDF under conflicting rules",
+			pdfNote: "", counterparty: first.Policy.Counterparty, contactID: "other-contact",
+			post: true, uploads: 0, eligible: 0, ambiguous: 1, posted: 0,
+		},
+		{
+			name:    "same PDF under equivalent rules",
+			pdfNote: "", counterparty: first.Policy.Counterparty, contactID: first.Policy.ContactID,
+			post: true, uploads: 1, eligible: 0, ambiguous: 0, posted: 1,
+		},
+	}
 
-	result, err := vouchers.Reconcile(
-		t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{first, second}, false,
-	)
-	if err != nil || result.Ambiguous != 0 || result.Eligible != 2 || len(inbox.uploads) != 2 {
-		t.Fatalf("distinct suppliers must keep both receipts: result %+v, uploads %d, err %v",
-			result, len(inbox.uploads), err)
+	for _, scenario := range cases {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			checkSupplierReconciliation(t, first, scenario)
+		})
 	}
 }
 
-func TestReconcileHoldsTheSamePDFWithConflictingSupplierRules(t *testing.T) {
-	t.Parallel()
+func checkSupplierReconciliation(
+	t *testing.T,
+	first vouchers.PostingSource,
+	scenario supplierScenario,
+) {
+	t.Helper()
 
 	box, options := postingMailFixture()
-	box.addDocument("duplicate", receiptPDF(""))
+	box.addDocument("from-another-sender", receiptPDF(scenario.pdfNote))
+	box.messages[1].From[0].Email = otherSender
 
-	first := testPostingSource(t)
 	second := first
 	second.Sender = otherSender
-	second.Policy.ContactID = "other-contact"
-	box.messages[1].From[0].Email = second.Sender
+	second.Policy.Counterparty = scenario.counterparty
+	second.Policy.ContactID = scenario.contactID
+
 	ledger := new(postingLedger)
 	ledger.bankAvailable = true
 	inbox := newInbox()
 
 	result, err := vouchers.Reconcile(
-		t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{first, second}, true,
+		t.Context(),
+		box,
+		inbox,
+		ledger,
+		options,
+		[]vouchers.PostingSource{first, second},
+		scenario.post,
 	)
-	if err != nil || len(inbox.uploads) != 0 || result.Ambiguous != 1 {
-		t.Fatalf("conflicting rules for one PDF must defer it once: result %+v, uploads %d, err %v",
-			result, len(inbox.uploads), err)
+	if err != nil || len(inbox.uploads) != scenario.uploads ||
+		result.Eligible != scenario.eligible || result.Ambiguous != scenario.ambiguous {
+		t.Fatalf(
+			"unexpected reconciliation: result %+v, uploads %d, err %v",
+			result,
+			len(inbox.uploads),
+			err,
+		)
 	}
 
-	checkReconcileCounts(t, result.Ambiguous, ledger, 1, 0)
-}
-
-func TestReconcileDeduplicatesTheSamePDFUnderEquivalentRules(t *testing.T) {
-	t.Parallel()
-
-	box, options := postingMailFixture()
-	box.addDocument("duplicate", receiptPDF(""))
-
-	first := testPostingSource(t)
-	second := first
-	second.Sender = otherSender
-	box.messages[1].From[0].Email = second.Sender
-	ledger := new(postingLedger)
-	ledger.bankAvailable = true
-	inbox := newInbox()
-
-	result, err := vouchers.Reconcile(
-		t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{first, second}, true,
-	)
-	if err != nil || len(inbox.uploads) != 1 || result.Ambiguous != 0 {
-		t.Fatalf("equivalent rules must keep one voucher: result %+v, uploads %d, err %v",
-			result, len(inbox.uploads), err)
-	}
-
-	checkReconcileCounts(t, result.Posted, ledger, 1, 1)
+	checkReconcileCounts(t, result.Posted, ledger, scenario.posted, scenario.posted)
 }
 
 const (
