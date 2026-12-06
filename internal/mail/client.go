@@ -27,12 +27,18 @@ const (
 	methodResponseParts = 3
 	// fixedConditions counts a query's conditions besides its keywords: the mailbox and the time.
 	fixedConditions = 2
+	queryIDs        = "ids"
+	jmapName        = "name"
+	jmapProperties  = "properties"
+	jmapBlobID      = "blobId"
 )
 
 var (
 	errSessionInvalid = errors.New("the mail session is not valid JSON")
 	errNoMailAccount  = errors.New("the mail session has no mail account")
 	errReadOnly       = errors.New("the mail account is read-only, so mail cannot be filed")
+	errSharedAccount  = errors.New("posting needs an explicitly shared, read-only mail account")
+	errSharedFolder   = errors.New("posting needs exactly one shared receipt folder")
 	errForeignSession = errors.New("the mail session points outside the configured server")
 	errNotAllowed     = errors.New("is not allowed")
 	errCreateDestroy  = errors.New("refusing to create or destroy mail")
@@ -45,6 +51,7 @@ var (
 	errStatus         = errors.New("the mail server answered")
 	errUnreadable     = errors.New("the mail server's answer could not be read")
 	errTooLarge       = errors.New("the mail server's answer is too large")
+	errIncompleteMail = errors.New("posting requires the complete mail search window")
 )
 
 // Mailbox is a JMAP mailbox, which a mail program shows as a folder.
@@ -70,12 +77,26 @@ type Email struct {
 	Attachments []Part `json:"attachments"`
 }
 
+// SupplierMessage includes the sender address used to choose the voucher template.
+type SupplierMessage struct {
+	Email
+
+	From   []Address `json:"from"`
+	BlobID string    `json:"blobId"`
+}
+
+// Address is the machine-readable email address provided by JMAP.
+type Address struct {
+	Email string `json:"email"`
+}
+
 // Client talks to one JMAP server as one user.
 type Client struct {
 	base        string
 	user        string
 	password    string
 	http        *http.Client
+	shared      *string
 	accountID   string
 	apiURL      string
 	downloadURL string
@@ -91,6 +112,7 @@ func New(base, user, password string, httpClient *http.Client) *Client {
 		user:     user,
 		password: password,
 		http:     httpClient,
+		shared:   nil,
 		// Connect fills these in from the JMAP session.
 		accountID:       "",
 		apiURL:          "",
@@ -99,7 +121,21 @@ func New(base, user, password string, httpClient *http.Client) *Client {
 	}
 }
 
-// Connect reads the JMAP session and selects the user's mail account.
+// NewShared reads a receipt folder shared by another account. The share must be read-only.
+func NewShared(base, user, password, account string, httpClient *http.Client) *Client {
+	client := New(base, user, password, httpClient)
+	client.shared = &account
+
+	return client
+}
+
+type sessionAccount struct {
+	IsReadOnly   bool                       `json:"isReadOnly"`
+	IsPersonal   *bool                      `json:"isPersonal"`
+	Capabilities map[string]json.RawMessage `json:"accountCapabilities"`
+}
+
+// Connect reads the JMAP session and selects the configured account.
 func (c *Client) Connect(ctx context.Context) error {
 	data, err := c.send(ctx, http.MethodGet, c.base+"/jmap/session", "", nil, maxSessionBytes)
 	if err != nil {
@@ -111,9 +147,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		APIURL          string                     `json:"apiUrl"`
 		DownloadURL     string                     `json:"downloadUrl"`
 		PrimaryAccounts map[string]string          `json:"primaryAccounts"`
-		Accounts        map[string]struct {
-			IsReadOnly bool `json:"isReadOnly"`
-		} `json:"accounts"`
+		Accounts        map[string]sessionAccount  `json:"accounts"`
 	}
 
 	err = json.Unmarshal(data, &session)
@@ -121,15 +155,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		return errSessionInvalid
 	}
 
-	account := session.PrimaryAccounts[capabilityMail]
-
-	entry, ok := session.Accounts[account]
-	if account == "" || !ok {
-		return errNoMailAccount
-	}
-
-	if entry.IsReadOnly {
-		return errReadOnly
+	account, err := c.selectAccount(session.PrimaryAccounts[capabilityMail], session.Accounts)
+	if err != nil {
+		return err
 	}
 
 	if !sameOrigin(c.base, session.APIURL) || !sameOrigin(c.base, session.DownloadURL) {
@@ -151,9 +179,12 @@ func (c *Client) Mailboxes(ctx context.Context) ([]Mailbox, error) {
 	err := c.call(
 		ctx,
 		"Mailbox/get",
-		map[string]any{"ids": nil, "properties": []string{"id", "name", "parentId", "role"}},
+		map[string]any{queryIDs: nil, jmapProperties: []string{"id", jmapName, "parentId", "role"}},
 		&out,
 	)
+	if err == nil && c.shared != nil && (len(out.List) != 1 || out.List[0].ID == "") {
+		return nil, errSharedFolder
+	}
 
 	return out.List, err
 }
@@ -168,12 +199,29 @@ func (c *Client) Query(
 	skipKeywords []string,
 	limit int,
 ) ([]string, error) {
-	var out struct {
-		IDs []string `json:"ids"`
-	}
+	out, err := queryMail(ctx, c, mailboxID, since, skipKeywords, limit, false)
 
-	if c.maxObjectsInGet > 0 {
-		limit = min(limit, c.maxObjectsInGet)
+	return out.IDs, err
+}
+
+type queryResult struct {
+	IDs   []string `json:"ids"`
+	Total *int     `json:"total"`
+}
+
+func queryMail(
+	ctx context.Context,
+	client *Client,
+	mailboxID string,
+	since time.Time,
+	skipKeywords []string,
+	limit int,
+	calculateTotal bool,
+) (queryResult, error) {
+	var out queryResult
+
+	if client.maxObjectsInGet > 0 {
+		limit = min(limit, client.maxObjectsInGet)
 	}
 
 	// One condition holds one notKeyword, so an AND operator joins them (RFC 8620 section 5.5).
@@ -189,13 +237,86 @@ func (c *Client) Query(
 		conditions = append(conditions, map[string]any{"notKeyword": keyword})
 	}
 
-	err := c.call(ctx, "Email/query", map[string]any{
+	args := map[string]any{
 		"filter": map[string]any{"operator": "AND", "conditions": conditions},
 		"sort":   []any{map[string]any{"property": "receivedAt", "isAscending": true}},
 		"limit":  limit,
-	}, &out)
+	}
 
-	return out.IDs, err
+	if calculateTotal {
+		args["calculateTotal"] = true
+	}
+
+	err := client.call(ctx, "Email/query", args, &out)
+
+	return out, err
+}
+
+// PostingCandidates reads every message with an attachment in the configured time window.
+// The caller selects the receipt intake folder. Partial results
+// cannot establish whether a second voucher conflicts with the first.
+func (c *Client) PostingCandidates(
+	ctx context.Context,
+	mailboxID string,
+	since time.Time,
+	limit int,
+) ([]SupplierMessage, error) {
+	result, err := queryMail(ctx, c, mailboxID, since, nil, limit, true)
+	if err != nil {
+		return nil, err
+	}
+
+	if result.Total == nil || *result.Total != len(result.IDs) || len(result.IDs) > limit {
+		return nil, errIncompleteMail
+	}
+
+	if len(result.IDs) == 0 {
+		return nil, nil
+	}
+
+	var out struct {
+		List []SupplierMessage `json:"list"`
+	}
+
+	err = c.call(ctx, "Email/get", map[string]any{
+		queryIDs:         result.IDs,
+		jmapProperties:   []string{"id", jmapBlobID, "from", "attachments"},
+		"bodyProperties": []string{jmapBlobID, "type", jmapName, "size"},
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+
+	if !completeMessages(result.IDs, out.List) {
+		return nil, errIncompleteMail
+	}
+
+	return out.List, nil
+}
+
+func completeMessages(ids []string, messages []SupplierMessage) bool {
+	if len(ids) != len(messages) {
+		return false
+	}
+
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || wanted[id] {
+			return false
+		}
+
+		wanted[id] = true
+	}
+
+	for _, message := range messages {
+		if !wanted[message.ID] {
+			return false
+		}
+
+		delete(wanted, message.ID)
+	}
+
+	return len(wanted) == 0
 }
 
 // Flag sets a keyword on one mail. Nothing else about the mail changes.
@@ -234,9 +355,9 @@ func (c *Client) Emails(ctx context.Context, ids []string) ([]Email, error) {
 	}
 
 	err := c.call(ctx, "Email/get", map[string]any{
-		"ids":            ids,
-		"properties":     []string{"id", "subject", "attachments"},
-		"bodyProperties": []string{"blobId", "type", "name", "size"},
+		queryIDs:         ids,
+		jmapProperties:   []string{"id", "subject", "attachments"},
+		"bodyProperties": []string{jmapBlobID, "type", jmapName, "size"},
 	}, &out)
 
 	return out.List, err
@@ -254,8 +375,38 @@ func (c *Client) Download(ctx context.Context, part Part, limit int64) ([]byte, 
 	return c.send(ctx, http.MethodGet, target, "", nil, limit)
 }
 
+func (c *Client) selectAccount(primary string, accounts map[string]sessionAccount) (string, error) {
+	if c.shared != nil {
+		account := *c.shared
+		entry := accounts[account]
+
+		_, canReadMail := entry.Capabilities[capabilityMail]
+		if account == primary || !entry.IsReadOnly || entry.IsPersonal == nil ||
+			*entry.IsPersonal || !canReadMail {
+			return "", errSharedAccount
+		}
+
+		return account, nil
+	}
+
+	entry, ok := accounts[primary]
+	if primary == "" || !ok {
+		return "", errNoMailAccount
+	}
+
+	if entry.IsReadOnly {
+		return "", errReadOnly
+	}
+
+	return primary, nil
+}
+
 // call runs one JMAP method on the selected account and decodes its arguments into out.
 func (c *Client) call(ctx context.Context, method string, args map[string]any, out any) error {
+	if c.shared != nil && method == "Email/set" {
+		return errReadOnly
+	}
+
 	err := checkCall(method, args)
 	if err != nil {
 		return err

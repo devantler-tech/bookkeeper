@@ -66,6 +66,7 @@ type options struct {
 	sinceDay         string // calendar day supplied directly or in the file
 	sinceFile        string
 	since            time.Time // sinceDay's midnight in UTC, set by validate
+	posting          postingFlags
 }
 
 // credentials are the secrets read from the files the flags name.
@@ -131,6 +132,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"",
 		"read only mail received on or after this day, as YYYY-MM-DD in UTC",
 	)
+	opts.posting.register(flags)
 	flags.StringVar(
 		&opts.sinceFile,
 		"since-file",
@@ -189,7 +191,7 @@ func (o *options) validate() error {
 
 	o.since = since
 
-	return nil
+	return o.posting.validate()
 }
 
 func (o *options) readFileSettings() error {
@@ -244,8 +246,31 @@ func collectVouchers(
 	httpClient *http.Client,
 	log *slog.Logger,
 ) int {
-	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	inbox := numina.New(opts.numinaURL, creds.numinaToken, httpClient)
+
+	posting, err := preparePosting(ctx, opts, creds, httpClient, inbox)
+	if err != nil {
+		log.Error("voucher posting configuration refused", "error", err.Error())
+
+		return 1
+	}
+
+	if posting.account != "" {
+		box := mail.NewShared(
+			opts.mailURL, opts.mailUser, creds.mailPassword, posting.account, httpClient,
+		)
+
+		err := posting.reconcile(ctx, box, inbox, log)
+		if err != nil {
+			log.Error("voucher posting run stopped", "error", err.Error())
+
+			return 1
+		}
+
+		return 0
+	}
+
+	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	opt := vouchers.Options{Folder: opts.folder, Limit: opts.limit, Since: opts.since}
 
 	sum, err := vouchers.Collect(ctx, box, inbox, opt, log)
@@ -293,17 +318,9 @@ func readSecret(path string) (string, error) {
 		return "", errNoSecretFile
 	}
 
-	file, err := os.Open(filepath.Clean(path))
+	data, err := readBoundedFile(path, maxSecretBytes)
 	if err != nil {
-		return "", errSecretUnreadable
-	}
-
-	// The file is only read, so a failed close loses nothing.
-	defer func() { _ = file.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(file, maxSecretBytes+1))
-	if err != nil || len(data) > maxSecretBytes {
-		return "", errSecretUnreadable
+		return "", err
 	}
 
 	secret := strings.TrimRight(string(data), "\r\n")
@@ -312,6 +329,23 @@ func readSecret(path string) (string, error) {
 	}
 
 	return secret, nil
+}
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, errSecretUnreadable
+	}
+
+	// The file is only read, so a failed close loses nothing.
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, errSecretUnreadable
+	}
+
+	return data, nil
 }
 
 func newHTTPClient() *http.Client {
