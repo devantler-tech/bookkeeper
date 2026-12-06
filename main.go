@@ -36,8 +36,9 @@ const (
 	dayLayout = "2006-01-02"
 )
 
-const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.example.com> --mail-user <user>
-	--mail-password-file <path> --numina-token-file <path> --since <YYYY-MM-DD> [flags]
+const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.example.com>
+	(--mail-user <user> | --mail-user-file <path>) --mail-password-file <path>
+	--numina-token-file <path> (--since <YYYY-MM-DD> | --since-file <path>) [flags]
 bookkeeper sync-stripe-fees --stripe-key-file <path> --since <YYYY-MM-DD> --until <YYYY-MM-DD> [flags]`
 
 var (
@@ -46,6 +47,7 @@ var (
 	errURLNotHTTPS      = errors.New("must use HTTPS")
 	errUserOrLimit      = errors.New("--mail-user is required and --limit must be 1-500")
 	errSince            = errors.New("--since is required, as a day such as 2026-01-01")
+	errSettingConflict  = errors.New("cannot be used together")
 	errNoSecretFile     = errors.New("no file given")
 	errSecretUnreadable = errors.New("the file cannot be read")
 	errSecretNotOneLine = errors.New("the file must hold exactly one line")
@@ -56,12 +58,14 @@ var (
 type options struct {
 	mailURL          string
 	mailUser         string
+	mailUserFile     string
 	mailPasswordFile string
 	numinaURL        string
 	numinaTokenFile  string
 	folder           string
 	limit            int
-	sinceDay         string    // --since as given
+	sinceDay         string // calendar day supplied directly or in the file
+	sinceFile        string
 	since            time.Time // sinceDay's midnight in UTC, set by validate
 }
 
@@ -110,6 +114,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 	flags.SetOutput(output)
 	flags.StringVar(&opts.mailURL, "mail-url", "", "base URL of the JMAP server")
 	flags.StringVar(&opts.mailUser, "mail-user", "", "mail account to read")
+	flags.StringVar(&opts.mailUserFile, "mail-user-file", "", "file holding the mail account name")
 	flags.StringVar(
 		&opts.mailPasswordFile,
 		"mail-password-file",
@@ -131,17 +136,36 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"",
 		"read only mail received on or after this day, as YYYY-MM-DD in UTC",
 	)
+	flags.StringVar(
+		&opts.sinceFile,
+		"since-file",
+		"",
+		"file holding the first day to collect, as YYYY-MM-DD in UTC",
+	)
 
 	err := flags.Parse(args)
 	if err != nil {
 		return opts, fmt.Errorf("parse flags: %w", err)
 	}
 
+	provided := make(map[string]bool)
+
+	flags.Visit(func(option *flag.Flag) { provided[option.Name] = true })
+
+	for _, name := range []string{"mail-user", "since"} {
+		if provided[name] && provided[name+"-file"] {
+			conflict := fmt.Errorf("--%s and --%s-file %w", name, name, errSettingConflict)
+			_, _ = fmt.Fprintln(output, "refused:", conflict)
+
+			return opts, conflict
+		}
+	}
+
 	return opts, nil
 }
 
-// validate checks the flags that need no file read, in the order a user would fix them, and
-// reads the --since day into since.
+// validate resolves file-backed settings and checks the collection inputs before
+// the caller opens the password and token files.
 func (o *options) validate() error {
 	err := checkURL(o.mailURL)
 	if err != nil {
@@ -153,8 +177,13 @@ func (o *options) validate() error {
 		return fmt.Errorf("--numina-url %w", err)
 	}
 
-	if o.mailUser == "" || o.limit < minLimit || o.limit > maxLimit {
+	if (o.mailUser == "" && o.mailUserFile == "") || o.limit < minLimit || o.limit > maxLimit {
 		return errUserOrLimit
+	}
+
+	err = o.readFileSettings()
+	if err != nil {
+		return err
 	}
 
 	// Without a first day, a migrated mailbox would send years of old invoices to Numina.
@@ -164,6 +193,31 @@ func (o *options) validate() error {
 	}
 
 	o.since = since
+
+	return nil
+}
+
+func (o *options) readFileSettings() error {
+	settings := []struct {
+		flagName string
+		path     string
+		value    *string
+	}{
+		{"mail-user-file", o.mailUserFile, &o.mailUser},
+		{"since-file", o.sinceFile, &o.sinceDay},
+	}
+	for _, setting := range settings {
+		if setting.path == "" {
+			continue
+		}
+
+		value, err := readSecret(setting.path)
+		if err != nil {
+			return fmt.Errorf("--%s: %w", setting.flagName, err)
+		}
+
+		*setting.value = value
+	}
 
 	return nil
 }
