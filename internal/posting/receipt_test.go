@@ -27,7 +27,12 @@ func TestReceiptTemplateRequiresUniquePurchaseFacts(t *testing.T) {
 	rejected := []string{
 		strings.Replace(invoice, "Test Company 001", "Other Company 002", 1),
 		strings.Replace(invoice, "Synthetic Vendor", "Unknown seller", 1),
-		strings.Replace(invoice, "123,44", "1.234,44", 1),
+		strings.Replace(invoice, "123,44", "1.234", 1),
+		strings.Replace(invoice, "123,44", "1,234", 1),
+		strings.Replace(invoice, "123,44", "12,34.56", 1),
+		strings.Replace(invoice, "123,44", "12.34,56", 1),
+		strings.Replace(invoice, "123,44", "1,234.5", 1),
+		strings.Replace(invoice, "123,44", "123,456,789,012,345.67", 1),
 		strings.Replace(invoice, "2026-03-01", "2026-02-31", 1),
 		invoice + "\nTotal paid: 63,55 DKK",
 		invoice + "\nReference: SECOND-REF",
@@ -41,6 +46,22 @@ func TestReceiptTemplateRequiresUniquePurchaseFacts(t *testing.T) {
 	}
 }
 
+func TestReceiptTemplateReadsGroupedAmounts(t *testing.T) {
+	t.Parallel()
+
+	template := receiptTemplate(t)
+
+	for _, amount := range []string{"1,234,567.89", "1.234.567,89"} {
+		const invoice = "Synthetic Vendor\nBill to: Test Company 001\n" +
+			"Reference: SYNTHETIC-4812\nIssued: 2026-03-01\nTotal paid: "
+
+		voucher, matched := template.ReadText(invoice + amount + " DKK")
+		if !matched || voucher.AmountMinor != 123456789 {
+			t.Errorf("expected %q to resolve to the exact minor amount", amount)
+		}
+	}
+}
+
 func TestReceiptTemplateReadsTheUploadedPDF(t *testing.T) {
 	t.Parallel()
 
@@ -50,7 +71,7 @@ func TestReceiptTemplateReadsTheUploadedPDF(t *testing.T) {
 0 -18 Td (Bill to: Test Company 001) Tj
 0 -18 Td (Reference: SYNTHETIC-4812) Tj
 0 -18 Td (Issued: 2026-03-01) Tj
-0 -18 Td (Total paid: 123,44 DKK) Tj
+0 -18 Td (Total paid: 1,000.00 DKK) Tj
 ET`
 
 	document := pdftest.Build(
@@ -62,7 +83,7 @@ ET`
 	template := receiptTemplate(t)
 
 	voucher, matched := template.ReadPDF(t.Context(), document)
-	if !matched || voucher.SHA256 != hex.EncodeToString(hash[:]) || voucher.AmountMinor != 12344 {
+	if !matched || voucher.SHA256 != hex.EncodeToString(hash[:]) || voucher.AmountMinor != 100000 {
 		t.Fatal("expected receipt facts bound to the exact PDF bytes")
 	}
 

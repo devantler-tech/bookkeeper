@@ -27,9 +27,11 @@ const (
 )
 
 var (
-	errReceiptTemplate = errors.New("invalid or incomplete receipt template")
-	amountPattern      = regexp.MustCompile(`^[0-9]{1,14}([,.][0-9]{2})?$`)
-	currencyPattern    = regexp.MustCompile(`^[A-Z]{3}$`)
+	errReceiptTemplate  = errors.New("invalid or incomplete receipt template")
+	amountPattern       = regexp.MustCompile(`^[0-9]{1,14}([,.][0-9]{2})?$`)
+	groupedDotDecimal   = regexp.MustCompile(`^[0-9]{1,3}(,[0-9]{3}){1,4}\.[0-9]{2}$`)
+	groupedCommaDecimal = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){1,4},[0-9]{2}$`)
+	currencyPattern     = regexp.MustCompile(`^[A-Z]{3}$`)
 )
 
 // ReceiptFields describe the approved layout of a supplier's voucher. Issuer and Recipient match
@@ -179,6 +181,14 @@ func captureOnce(pattern *regexp.Regexp, text string) string {
 }
 
 func readGross(value string) (int64, bool) {
+	// Drop thousands separators only when the decimal marker and cents are explicit.
+	switch {
+	case groupedDotDecimal.MatchString(value):
+		value = strings.ReplaceAll(value, ",", "")
+	case groupedCommaDecimal.MatchString(value):
+		value = strings.ReplaceAll(value, ".", "")
+	}
+
 	if !amountPattern.MatchString(value) {
 		return 0, false
 	}
