@@ -213,7 +213,7 @@ func TestReconcileAcceptsTheSameReferenceFromDistinctCounterparties(t *testing.T
 
 	first := testPostingSource(t)
 	second := first
-	second.Sender = "receipts@other.example"
+	second.Sender = otherSender
 	second.Policy.Counterparty = "Other supplier"
 	second.Policy.ContactID = "other-contact"
 	box.messages[1].From[0].Email = second.Sender
@@ -230,8 +230,60 @@ func TestReconcileAcceptsTheSameReferenceFromDistinctCounterparties(t *testing.T
 	}
 }
 
+func TestReconcileHoldsTheSamePDFWithConflictingSupplierRules(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	box.addDocument("duplicate", receiptPDF(""))
+
+	first := testPostingSource(t)
+	second := first
+	second.Sender = otherSender
+	second.Policy.ContactID = "other-contact"
+	box.messages[1].From[0].Email = second.Sender
+	ledger := new(postingLedger)
+	ledger.bankAvailable = true
+	inbox := newInbox()
+
+	result, err := vouchers.Reconcile(
+		t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{first, second}, true,
+	)
+	if err != nil || len(inbox.uploads) != 0 || result.Ambiguous != 1 {
+		t.Fatalf("conflicting rules for one PDF must defer it once: result %+v, uploads %d, err %v",
+			result, len(inbox.uploads), err)
+	}
+
+	checkReconcileCounts(t, result.Ambiguous, ledger, 1, 0)
+}
+
+func TestReconcileDeduplicatesTheSamePDFUnderEquivalentRules(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	box.addDocument("duplicate", receiptPDF(""))
+
+	first := testPostingSource(t)
+	second := first
+	second.Sender = otherSender
+	box.messages[1].From[0].Email = second.Sender
+	ledger := new(postingLedger)
+	ledger.bankAvailable = true
+	inbox := newInbox()
+
+	result, err := vouchers.Reconcile(
+		t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{first, second}, true,
+	)
+	if err != nil || len(inbox.uploads) != 1 || result.Ambiguous != 0 {
+		t.Fatalf("equivalent rules must keep one voucher: result %+v, uploads %d, err %v",
+			result, len(inbox.uploads), err)
+	}
+
+	checkReconcileCounts(t, result.Posted, ledger, 1, 1)
+}
+
 const (
 	syntheticSender  = "billing@supplier.example"
+	otherSender      = "receipts@other.example"
 	syntheticRef     = "TEST-REF-73"
 	postingCurrency  = "DKK"
 	bookedState      = "booked"

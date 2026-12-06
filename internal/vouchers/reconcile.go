@@ -59,15 +59,14 @@ type PostingSummary struct {
 }
 
 type purchaseKey struct {
-	bankAccount string
-	reference   string
-	digest      string
+	evidence posting.Voucher
+	policy   posting.SupplierPolicy
 }
 
 type purchase struct {
+	purchaseKey
+
 	part        mail.Part
-	evidence    posting.Voucher
-	policy      posting.SupplierPolicy
 	conflicting bool
 }
 
@@ -235,31 +234,30 @@ func examineAttachments(
 		}
 
 		key := purchaseKey{
-			bankAccount: profile.Policy.BankAccountID,
-			reference:   evidence.PaymentRef,
-			digest:      evidence.SHA256,
+			evidence: evidence,
+			policy:   profile.Policy,
 		}
 		if _, found := purchases[key]; found {
 			continue
 		}
 
 		current := purchase{
+			purchaseKey: key,
 			part:        part,
-			evidence:    evidence,
-			policy:      profile.Policy,
 			conflicting: false,
 		}
-		markConflicts(purchases, key, &current)
+		markConflicts(purchases, &current)
 		purchases[key] = current
 	}
 
 	return nil
 }
 
-func markConflicts(purchases map[purchaseKey]purchase, currentKey purchaseKey, current *purchase) {
+func markConflicts(purchases map[purchaseKey]purchase, current *purchase) {
 	for key, existing := range purchases {
-		sameReference := key.bankAccount == currentKey.bankAccount &&
-			key.reference == currentKey.reference &&
+		sameDocument := existing.evidence.SHA256 == current.evidence.SHA256
+		sameReference := existing.policy.BankAccountID == current.policy.BankAccountID &&
+			existing.evidence.PaymentRef == current.evidence.PaymentRef &&
 			existing.policy.Counterparty == current.policy.Counterparty
 		sharedCardMatch := posting.CouldShareBankLine(
 			existing.evidence,
@@ -268,7 +266,7 @@ func markConflicts(purchases map[purchaseKey]purchase, currentKey purchaseKey, c
 			current.policy,
 		)
 
-		if !sameReference && !sharedCardMatch {
+		if !sameDocument && !sameReference && !sharedCardMatch {
 			continue
 		}
 
@@ -289,9 +287,15 @@ func reconcilePurchases(
 ) (PostingSummary, error) {
 	var revisionErr error
 
+	ambiguous := make(map[string]bool)
+
 	for _, candidate := range purchases {
 		if candidate.conflicting {
-			summary.Ambiguous++
+			digest := candidate.evidence.SHA256
+			if !ambiguous[digest] {
+				summary.Ambiguous++
+				ambiguous[digest] = true
+			}
 
 			continue
 		}
