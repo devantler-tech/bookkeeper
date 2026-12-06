@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devantler-tech/bookkeeper/internal/mail"
+	"github.com/devantler-tech/bookkeeper/internal/numina"
 	"github.com/devantler-tech/bookkeeper/internal/posting"
 )
 
@@ -286,6 +287,8 @@ func reconcilePurchases(
 	summary PostingSummary,
 	allowPosting bool,
 ) (PostingSummary, error) {
+	var revisionErr error
+
 	for _, candidate := range purchases {
 		if candidate.conflicting {
 			summary.Ambiguous++
@@ -294,12 +297,20 @@ func reconcilePurchases(
 		}
 
 		err := reconcilePurchase(ctx, box, inbox, ledger, candidate, allowPosting, &summary)
+		if errors.Is(err, numina.ErrDraftRevisionUnavailable) {
+			// Report the missing write precondition after processing the other vouchers.
+			summary.Pending++
+			revisionErr = err
+
+			continue
+		}
+
 		if err != nil {
 			return summary, err
 		}
 	}
 
-	return summary, nil
+	return summary, revisionErr
 }
 
 func reconcilePurchase(

@@ -140,5 +140,6 @@ for review. Conflicting documents, scanned PDFs and unsupported layouts remain i
 
 Automatic attachment and posting use the strong revision returned by the draft read. Verify in
 the Numina sandbox that both write endpoints reject a stale revision with HTTP 412 before
-enabling production posting. A changed draft is deferred until the next scan. If the API does
-not return a strong revision, the write stops.
+enabling production posting. A changed draft is deferred until the next scan. When a draft
+lacks a strong revision, Bookkeeper holds it, processes the other vouchers, then reports the
+missing revision.

@@ -103,6 +103,64 @@ func TestReconcileRetriesAVoucherWhenItsBankTransactionArrives(t *testing.T) {
 	checkReconcileCounts(t, result.Ambiguous, ledger, 2, 1)
 }
 
+func TestReconcileProcessesOtherVouchersWhenADraftHasNoRevision(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	box.addDocument("second-purchase", receiptPDFForReference("TEST-REF-99", ""))
+
+	inbox := newInbox()
+	ledger := new(revisionLedger)
+	ledger.bankAvailable = true
+	sources := []vouchers.PostingSource{testPostingSource(t)}
+
+	result, err := vouchers.Reconcile(t.Context(), box, inbox, ledger, options, sources, true)
+	if !errors.Is(err, numina.ErrDraftRevisionUnavailable) ||
+		result.Pending != 1 || result.Posted != 1 || len(inbox.uploads) != 2 || ledger.linked != 1 || ledger.booked != 1 {
+		t.Fatalf("reconcile missing revision = %+v, uploads %d, links %d, posts %d, error %v",
+			result, len(inbox.uploads), ledger.linked, ledger.booked, err)
+	}
+}
+
+type revisionLedger struct {
+	postingLedger
+
+	unavailableRef string
+}
+
+func (ledger *revisionLedger) Current(
+	ctx context.Context, voucher posting.Voucher, policy posting.SupplierPolicy,
+) (posting.Candidate, error) {
+	if ledger.unavailableRef == "" {
+		ledger.unavailableRef = voucher.PaymentRef
+	}
+
+	if voucher.PaymentRef == ledger.unavailableRef {
+		current := testPostingCandidate(voucher, policy)
+		current.Bank.PaymentReference = voucher.PaymentRef
+		current.Entry.Revision = ""
+
+		return current, nil
+	}
+
+	current, err := ledger.postingLedger.Current(ctx, voucher, policy)
+	current.Bank.PaymentReference = voucher.PaymentRef
+
+	return current, err
+}
+
+func (ledger *revisionLedger) Attach(
+	ctx context.Context,
+	entry numina.JournalEntry,
+	attachmentID string,
+) error {
+	if entry.Revision == "" {
+		return numina.ErrDraftRevisionUnavailable
+	}
+
+	return ledger.postingLedger.Attach(ctx, entry, attachmentID)
+}
+
 func checkReconcile(t *testing.T, count int, ledger *postingLedger, wantWrites int) {
 	t.Helper()
 	checkReconcileCounts(t, count, ledger, 1, wantWrites)
