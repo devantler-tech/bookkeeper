@@ -77,12 +77,13 @@ type Email struct {
 	Attachments []Part `json:"attachments"`
 }
 
-// SupplierMessage includes the sender address used to choose the voucher template.
+// SupplierMessage includes the sender and delivery time used for voucher posting.
 type SupplierMessage struct {
 	Email
 
-	From   []Address `json:"from"`
-	BlobID string    `json:"blobId"`
+	From       []Address `json:"from"`
+	BlobID     string    `json:"blobId"`
+	ReceivedAt time.Time `json:"receivedAt"`
 }
 
 // Address is the machine-readable email address provided by JMAP.
@@ -280,7 +281,7 @@ func (c *Client) PostingCandidates(
 
 	err = c.call(ctx, "Email/get", map[string]any{
 		queryIDs:         result.IDs,
-		jmapProperties:   []string{"id", jmapBlobID, "from", "attachments"},
+		jmapProperties:   []string{"id", jmapBlobID, "from", "receivedAt", "attachments"},
 		"bodyProperties": []string{jmapBlobID, "type", jmapName, "size"},
 	}, &out)
 	if err != nil {
@@ -309,7 +310,7 @@ func completeMessages(ids []string, messages []SupplierMessage) bool {
 	}
 
 	for _, message := range messages {
-		if !wanted[message.ID] {
+		if !wanted[message.ID] || message.ReceivedAt.IsZero() {
 			return false
 		}
 

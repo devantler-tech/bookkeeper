@@ -14,6 +14,8 @@ import (
 	"github.com/devantler-tech/bookkeeper/internal/posting"
 )
 
+const utcDay = 24 * time.Hour
+
 var (
 	errPostingSource = errors.New(
 		"posting requires a named receipt folder, start date and unique supplier rules",
@@ -67,6 +69,7 @@ type purchase struct {
 	purchaseKey
 
 	part        mail.Part
+	eligible    bool
 	conflicting bool
 }
 
@@ -146,7 +149,11 @@ func readPostingMail(
 		return nil, err
 	}
 
-	messages, err := box.PostingCandidates(ctx, folder, options.Since, options.Limit)
+	// Match on calendar dates, allowing for supplier dates ahead of UTC.
+	firstDay := options.Since.UTC().Truncate(utcDay)
+	evidenceStart := firstDay.AddDate(0, 0, -1).Add(-posting.MaxPaymentDelay)
+
+	messages, err := box.PostingCandidates(ctx, folder, evidenceStart, options.Limit)
 	if err != nil {
 		return nil, fmt.Errorf("read the complete voucher window: %w", err)
 	}
@@ -161,7 +168,6 @@ func scanPurchases(
 	profiles map[string]PostingSource,
 	since time.Time,
 ) (map[purchaseKey]purchase, error) {
-	notBefore := since.UTC().Format("2006-01-02")
 	purchases := make(map[purchaseKey]purchase)
 
 	for _, message := range messages {
@@ -190,10 +196,10 @@ func scanPurchases(
 		err = examineAttachments(
 			ctx,
 			box,
-			message.Attachments,
+			message,
 			digests,
 			profile,
-			notBefore,
+			since,
 			purchases,
 		)
 		if err != nil {
@@ -207,13 +213,16 @@ func scanPurchases(
 func examineAttachments(
 	ctx context.Context,
 	box PostingMailbox,
-	parts []mail.Part,
+	message mail.SupplierMessage,
 	digests map[[sha256.Size]byte]bool,
 	profile PostingSource,
-	notBefore string,
+	since time.Time,
 	purchases map[purchaseKey]purchase,
 ) error {
-	for _, part := range parts {
+	eligibleDate := since.UTC().Format(time.DateOnly)
+	eligibleMail := !message.ReceivedAt.Before(since)
+
+	for _, part := range message.Attachments {
 		contentType, accepted := voucherType(part)
 		if !accepted || contentType != typePDF {
 			continue
@@ -229,21 +238,28 @@ func examineAttachments(
 		}
 
 		evidence, ok := profile.Template.ReadPDF(ctx, data)
-		if !ok || evidence.Date < notBefore {
+		if !ok {
 			continue
 		}
+
+		eligible := eligibleMail && evidence.Date >= eligibleDate
 
 		key := purchaseKey{
 			evidence: evidence,
 			policy:   profile.Policy,
 		}
-		if _, found := purchases[key]; found {
+		if existing, found := purchases[key]; found {
+			// A repeated copy can qualify for posting after an older copy supplied evidence.
+			existing.eligible = existing.eligible || eligible
+			purchases[key] = existing
+
 			continue
 		}
 
 		current := purchase{
 			purchaseKey: key,
 			part:        part,
+			eligible:    eligible,
 			conflicting: false,
 		}
 		markConflicts(purchases, &current)
@@ -290,6 +306,10 @@ func reconcilePurchases(
 	ambiguous := make(map[string]bool)
 
 	for _, candidate := range purchases {
+		if !candidate.eligible {
+			continue
+		}
+
 		if candidate.conflicting {
 			digest := candidate.evidence.SHA256
 			if !ambiguous[digest] {

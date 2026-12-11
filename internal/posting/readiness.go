@@ -16,12 +16,15 @@ const (
 	dayLayout         = "2006-01-02"
 	localCurrency     = "DKK"
 	minReferenceBytes = 6
-	maxPaymentDelay   = 14 * 24 * time.Hour
 	maxCardDelay      = 4 * 24 * time.Hour
 	minorUnitsPerDKK  = 100
 	halfDenominator   = 2
 	draftPaymentLines = 2
 )
+
+// MaxPaymentDelay is the longest allowed receipt-to-bank delay. It also bounds
+// the age difference between receipts that can match the same bank line.
+const MaxPaymentDelay = 14 * 24 * time.Hour
 
 // Action is the next operation supported by the current evidence.
 type Action uint8
@@ -62,7 +65,7 @@ func (policy SupplierPolicy) paymentDelay() time.Duration {
 		return maxCardDelay
 	}
 
-	return maxPaymentDelay
+	return MaxPaymentDelay
 }
 
 // Candidate combines a unique voucher match with current Numina readbacks and the supplier policy.

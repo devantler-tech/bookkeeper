@@ -205,6 +205,76 @@ func TestReconcileHoldsOverlappingCardReceipts(t *testing.T) {
 	}
 }
 
+func TestReconcileHoldsCardReceiptsWhenAnOlderConflictCrossesTheCutoff(t *testing.T) {
+	t.Parallel()
+
+	cutoff := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	olderDate := cutoff.AddDate(0, 0, -2)
+
+	for _, received := range []time.Time{olderDate, cutoff} {
+		t.Run(received.Format(time.DateOnly), func(t *testing.T) {
+			t.Parallel()
+
+			box, options := postingMailFixture()
+			box.addDocument("older-purchase", receiptPDFForDateAndReference(
+				olderDate.Format(time.DateOnly), "TEST-REF-99", "",
+			))
+			box.messages[0].ReceivedAt = cutoff
+			box.messages[1].ReceivedAt = received
+			options.Since = olderDate
+
+			source := testPostingSource(t)
+			source.Policy.AllowCardMatch = true
+			ledger := &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+			inbox := newInbox()
+			sources := []vouchers.PostingSource{source}
+
+			checkHold := func(wantAmbiguous int) {
+				t.Helper()
+
+				got, err := vouchers.Reconcile(
+					t.Context(), box, inbox, ledger, options, sources, true,
+				)
+				if err != nil || len(inbox.uploads) != 0 {
+					t.Fatalf("reconcile at cutoff %s = %+v, uploads %d, err %v",
+						options.Since, got, len(inbox.uploads), err)
+				}
+
+				checkReconcileCounts(t, got.Ambiguous, ledger, wantAmbiguous, 0)
+			}
+
+			checkHold(2)
+
+			options.Since = cutoff
+
+			checkHold(1)
+
+			box.messages = box.messages[1:]
+
+			checkHold(0)
+		})
+	}
+}
+
+func TestReconcileKeepsMailReceivedBeforeTheCutoffOutOfNumina(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	options.Since = time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	box.messages[0].ReceivedAt = options.Since.Add(-time.Hour)
+
+	inbox := newInbox()
+	ledger := &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+	sources := []vouchers.PostingSource{testPostingSource(t)}
+
+	got, err := vouchers.Reconcile(t.Context(), box, inbox, ledger, options, sources, true)
+	if err != nil || got.Mails != 1 || got.Posted != 0 || len(inbox.uploads) != 0 ||
+		ledger.booked != 0 {
+		t.Fatalf("mail before cutoff was eligible: %+v, uploads %d, bookings %d, err %v",
+			got, len(inbox.uploads), ledger.booked, err)
+	}
+}
+
 type supplierScenario struct {
 	name         string
 	pdfNote      string
@@ -336,13 +406,20 @@ func (box *postingBox) VerifiedPDFs(
 var errWrongFixtureFolder = errors.New("wrong test folder")
 
 func (box *postingBox) PostingCandidates(
-	_ context.Context, folder string, _ time.Time, _ int,
+	_ context.Context, folder string, since time.Time, _ int,
 ) ([]mail.SupplierMessage, error) {
 	if folder != supplierFolderID {
 		return nil, errWrongFixtureFolder
 	}
 
-	return box.messages, nil
+	var messages []mail.SupplierMessage
+	for _, message := range box.messages {
+		if !message.ReceivedAt.Before(since) {
+			messages = append(messages, message)
+		}
+	}
+
+	return messages, nil
 }
 
 func (box *postingBox) addDocument(messageID string, data []byte) {
@@ -350,6 +427,7 @@ func (box *postingBox) addDocument(messageID string, data []byte) {
 
 	message.ID = messageID
 	message.Subject = invoiceSubject
+	message.ReceivedAt = time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
 	message.Attachments = []mail.Part{
 		part(messageID, "application/pdf", "test-receipt.pdf", len(data)),
 	}
@@ -363,19 +441,26 @@ func receiptPDF(extra string) []byte {
 }
 
 func receiptPDFForReference(ref, extra string) []byte {
+	return receiptPDFForDateAndReference("2026-03-01", ref, extra)
+}
+
+func receiptPDFForDateAndReference(date, ref, extra string) []byte {
 	const content = `BT
 /F1 12 Tf
 40 700 Td (Test Supplier) Tj
 0 -18 Td (Bill to: Test Company) Tj
 0 -18 Td (Reference: REFERENCE-VALUE) Tj
-0 -18 Td (Issued: 2026-03-01) Tj
+0 -18 Td (Issued: ISSUE-DATE) Tj
 0 -18 Td (Total paid: 98.00 DKK) Tj
 0 -18 Td (Test fixture`
+
+	contentWithValues := strings.NewReplacer("REFERENCE-VALUE", ref, "ISSUE-DATE", date).
+		Replace(content)
 
 	return pdftest.Build(
 		1, pdftest.Catalog(2), pdftest.Pages(3),
 		pdftest.Page(2, 4, "<< /Font << /F1 5 0 R >> >>"),
-		pdftest.Stream("", strings.Replace(content, "REFERENCE-VALUE", ref, 1)+extra+") Tj ET"),
+		pdftest.Stream("", contentWithValues+extra+") Tj ET"),
 		pdftest.Helvetica(),
 	)
 }
