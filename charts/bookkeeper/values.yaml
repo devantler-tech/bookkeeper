@@ -19,6 +19,13 @@ mail:
 numina:
   url: https://api.numina.app
 
+# The separate policy and ledger key are mounted only for preview or posting.
+posting:
+  mode: disabled
+  existingSecretName: ""
+  policyKey: posting-policy.json
+  ledgerTokenKey: numina-ledger-key
+
 limit: 100
 
 # Required: only mail received on or after this day (YYYY-MM-DD, UTC) is read. Set it to the first
