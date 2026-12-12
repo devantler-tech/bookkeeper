@@ -1,3 +1,3 @@
 module github.com/devantler-tech/bookkeeper
 
-go 1.26.11
+go 1.26.12
