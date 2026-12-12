@@ -160,6 +160,22 @@ func useCard(c *posting.Candidate) {
 	c.Bank.PaymentReference = ""
 }
 
+func TestReadyToPostRequiresAUsableDraftRevision(t *testing.T) {
+	t.Parallel()
+
+	draft := candidate()
+	if !posting.ReadyToPost(draft) {
+		t.Fatal("a ready draft with a strong revision was held")
+	}
+
+	for _, invalid := range []string{"", `W/"weak-version"`, "*"} {
+		draft.Entry.Revision = invalid
+		if posting.ReadyToPost(draft) {
+			t.Errorf("a draft with unusable revision %q was counted as ready", invalid)
+		}
+	}
+}
+
 func useForeignCurrency(candidate *posting.Candidate) {
 	const converted = "-679.12"
 

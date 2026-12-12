@@ -390,7 +390,12 @@ func postingMailFixture() (*postingBox, vouchers.Options) {
 	)
 	box.addDocument("original", receiptPDF(""))
 
-	return box, vouchers.Options{Folder: boxName, Since: firstDay(), Limit: 10}
+	return box, vouchers.Options{
+		Folder:    boxName,
+		Since:     firstDay(),
+		Limit:     10,
+		ScanSince: time.Time{},
+	}
 }
 
 func (box *postingBox) VerifiedPDFs(

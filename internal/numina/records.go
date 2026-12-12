@@ -36,6 +36,11 @@ type JournalEntry struct {
 	Revision   string          `json:"-"` // The strong validator from the individual entry response.
 }
 
+// HasWriteRevision reports whether an entry can be used for a conditional write.
+func (entry JournalEntry) HasWriteRevision() bool {
+	return strongRevision.MatchString(entry.Revision)
+}
+
 // JournalLine is a debit or credit on the Numina entry.
 type JournalLine struct {
 	AccountID     string      `json:"account_id"`

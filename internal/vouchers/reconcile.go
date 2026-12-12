@@ -154,6 +154,7 @@ func readPostingMail(
 	if !options.ScanSince.IsZero() && options.ScanSince.Before(firstDay) {
 		firstDay = options.ScanSince
 	}
+
 	firstDay = firstDay.UTC().Truncate(utcDay)
 	evidenceStart := firstDay.AddDate(0, 0, -1).Add(-posting.MaxPaymentDelay)
 

@@ -102,6 +102,10 @@ func NextAction(candidate Candidate) Action {
 
 // ReadyToPost reports whether the draft can be booked once the exact voucher is linked.
 func ReadyToPost(candidate Candidate) bool {
+	if !candidate.Entry.HasWriteRevision() {
+		return false
+	}
+
 	action := NextAction(candidate)
 
 	return action == Book ||

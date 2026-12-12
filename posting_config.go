@@ -208,7 +208,9 @@ func (p policyFile) prepare(
 		eligible = since
 	}
 
-	opts = vouchers.Options{Folder: p.TrustedFolder, Since: eligible, ScanSince: start, Limit: limit}
+	opts = vouchers.Options{
+		Folder: p.TrustedFolder, Since: eligible, ScanSince: start, Limit: limit,
+	}
 	sources := make([]vouchers.PostingSource, 0, len(p.Suppliers))
 
 	for _, rule := range p.Suppliers {

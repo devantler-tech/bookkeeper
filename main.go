@@ -271,7 +271,9 @@ func collectVouchers(
 	}
 
 	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
-	opt := vouchers.Options{Folder: opts.folder, Limit: opts.limit, Since: opts.since}
+	opt := vouchers.Options{
+		Folder: opts.folder, Limit: opts.limit, Since: opts.since, ScanSince: time.Time{},
+	}
 
 	sum, err := vouchers.Collect(ctx, box, inbox, opt, log)
 	if err != nil {

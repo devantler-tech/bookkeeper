@@ -216,34 +216,40 @@ func testPostingPolicy(company string) string {
 func TestPostingUsesTheExplicitSinceDay(t *testing.T) {
 	t.Parallel()
 
-	const company = "00000000-0000-4000-8000-000000000101"
-	service := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodGet || request.URL.Path != "/v1/company" {
-			response.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		jmaptest.WriteJSON(response, map[string]string{"id": company, "base_currency": "DKK"})
-	}))
-	defer service.Close()
+	const (
+		company  = "00000000-0000-4000-8000-000000000101"
+		uploader = "fixture-upload"
+	)
 
+	var scans, unplanned atomic.Int32
+
+	service := testPostingServer(t, company, true, false, &scans, &unplanned)
 	since := time.Now().UTC().Truncate(utcDay).AddDate(0, 0, -1)
-	opts := options{
-		numinaURL: service.URL,
-		limit:     20,
-		since:     since,
-		posting: postingFlags{
-			policyPath: secret(t, testPostingPolicy(company)),
-			tokenPath:  secret(t, "fixture-ledger"),
-		},
-	}
-	inbox := numina.New(service.URL, "fixture-upload", service.Client())
-	posting, err := preparePosting(t.Context(), opts, credentials{numinaToken: "fixture-upload"}, service.Client(), inbox)
+
+	var opts options
+
+	opts.numinaURL, opts.limit, opts.since = service.URL, 20, since
+	opts.posting.policyPath = secret(t, testPostingPolicy(company))
+	opts.posting.tokenPath = secret(t, "fixture-ledger")
+
+	var creds credentials
+
+	creds.numinaToken = uploader
+	inbox := numina.New(service.URL, uploader, service.Client())
+
+	posting, err := preparePosting(t.Context(), opts, creds, service.Client(), inbox)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !posting.options.Since.Equal(since) || !posting.options.ScanSince.Before(since) || posting.options.ScanSince.IsZero() {
-		t.Fatalf("posting eligibility starts at %s, scan starts at %s, want --since %s with older evidence included",
-			posting.options.Since, posting.options.ScanSince, since)
+
+	start := posting.options.ScanSince
+	if !posting.options.Since.Equal(since) || !start.Before(since) || start.IsZero() {
+		t.Fatalf(
+			"posting eligibility starts at %s, scan starts at %s, want --since %s with older evidence included",
+			posting.options.Since,
+			start,
+			since,
+		)
 	}
 }
 

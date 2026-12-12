@@ -18,6 +18,7 @@ const (
 	testVoucherID     = "00000000-0000-4000-8000-000000000013"
 	postingToken      = "synthetic-posting-token"
 	testDraftRevision = `"fixture-revision"`
+	attachedRevision  = `"fixture-revision-after-attach"`
 )
 
 func TestLedgerWritesOnlyToPinnedCompany(t *testing.T) {
@@ -61,6 +62,16 @@ func TestLedgerWritesOnlyToPinnedCompany(t *testing.T) {
 	}
 
 	err = ledger.Book(t.Context(), draft)
+	if !errors.Is(err, numina.ErrDraftChanged) {
+		t.Fatalf("Book with stale revision = %v, want changed draft", err)
+	}
+
+	draft, err = ledger.JournalEntry(t.Context(), testDraftID)
+	if err != nil {
+		t.Fatalf("refresh draft after linking: %v", err)
+	}
+
+	err = ledger.Book(t.Context(), draft)
 	if err != nil {
 		t.Fatalf("Book: %v", err)
 	}
@@ -82,7 +93,7 @@ func mockLedger(linked, booked *atomic.Int32) http.HandlerFunc {
 		case "GET /v1/company":
 			_, _ = fmt.Fprintf(response, `{"id":%q,"base_currency":"DKK"}`, testCompanyID)
 		case "GET /v1/journal-entries/" + testDraftID:
-			response.Header().Set("ETag", testDraftRevision)
+			response.Header().Set("ETag", testLedgerRevision(linked.Load()))
 			_, _ = fmt.Fprintf(response, `{"id":%q}`, testDraftID)
 		case "PUT /v1/journal-entries/" + testDraftID:
 			if !validAttachRequest(request) {
@@ -93,7 +104,7 @@ func mockLedger(linked, booked *atomic.Int32) http.HandlerFunc {
 
 			linked.Add(1)
 		case "POST /v1/journal-entries/" + testDraftID + "/book":
-			if request.Header.Get("If-Match") != testDraftRevision {
+			if linked.Load() != 1 || request.Header.Get("If-Match") != attachedRevision {
 				response.WriteHeader(http.StatusPreconditionFailed)
 
 				return
@@ -104,6 +115,14 @@ func mockLedger(linked, booked *atomic.Int32) http.HandlerFunc {
 			response.WriteHeader(http.StatusNotFound)
 		}
 	}
+}
+
+func testLedgerRevision(attached int32) string {
+	if attached == 1 {
+		return attachedRevision
+	}
+
+	return testDraftRevision
 }
 
 func validAttachRequest(request *http.Request) bool {
