@@ -73,9 +73,10 @@ type Inbox interface {
 
 // Options says where to read and how much.
 type Options struct {
-	Folder string    // the folder to read; empty means the inbox
-	Limit  int       // the most mails one run reads
-	Since  time.Time // only mail received at or after this time is read; zero means all of it
+	Folder    string    // the folder to read; empty means the inbox
+	Limit     int       // the most mails one run reads
+	Since     time.Time // eligible mail begins at this time; zero means all of it for collection
+	ScanSince time.Time // an earlier start for detecting conflicting receipts during posting
 }
 
 // Summary holds counts only: no sender, subject, file name or amount reaches the logs.

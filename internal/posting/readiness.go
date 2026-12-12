@@ -173,7 +173,8 @@ func payeeAndDate(bank numina.BankTransaction, voucher Voucher, policy SupplierP
 		return false
 	}
 
-	return policy.AllowCardMatch || matchReference(bank.PaymentReference, voucher.PaymentRef)
+	return (policy.AllowCardMatch && bank.PaymentReference == "") ||
+		matchReference(bank.PaymentReference, voucher.PaymentRef)
 }
 
 func matchReference(bankReference, voucherReference string) bool {

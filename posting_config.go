@@ -119,7 +119,7 @@ func preparePosting(
 		return disabled, err
 	}
 
-	config, sources, err := policy.prepare(opts.limit, time.Now())
+	config, sources, err := policy.prepare(opts.limit, time.Now(), opts.since)
 	if err != nil {
 		return disabled, err
 	}
@@ -186,7 +186,7 @@ func readPostingPolicy(path string) (policyFile, error) {
 
 func (p policyFile) prepare(
 	limit int,
-	now time.Time,
+	now, since time.Time,
 ) (vouchers.Options, []vouchers.PostingSource, error) {
 	var opts vouchers.Options
 
@@ -203,7 +203,12 @@ func (p policyFile) prepare(
 		start = recent
 	}
 
-	opts = vouchers.Options{Folder: p.TrustedFolder, Since: start, Limit: limit}
+	eligible := start
+	if since.After(eligible) {
+		eligible = since
+	}
+
+	opts = vouchers.Options{Folder: p.TrustedFolder, Since: eligible, ScanSince: start, Limit: limit}
 	sources := make([]vouchers.PostingSource, 0, len(p.Suppliers))
 
 	for _, rule := range p.Suppliers {

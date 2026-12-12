@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/devantler-tech/bookkeeper/internal/jmaptest"
+	"github.com/devantler-tech/bookkeeper/internal/numina"
 )
 
 const (
@@ -210,6 +211,40 @@ func testPostingPolicy(company string) string {
 "bankAccountId":"c","vatCode":"","maxAmountMinor":10000,"receipt":{"issuer":"From","recipient":"To",
 "reference":"Ref (.+)","issuedDate":"Date (.+)","grossAmount":"Gross (.+)","currency":"Currency (.+)",
 "dateLayout":"2006-01-02"}}]}`
+}
+
+func TestPostingUsesTheExplicitSinceDay(t *testing.T) {
+	t.Parallel()
+
+	const company = "00000000-0000-4000-8000-000000000101"
+	service := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet || request.URL.Path != "/v1/company" {
+			response.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		jmaptest.WriteJSON(response, map[string]string{"id": company, "base_currency": "DKK"})
+	}))
+	defer service.Close()
+
+	since := time.Now().UTC().Truncate(utcDay).AddDate(0, 0, -1)
+	opts := options{
+		numinaURL: service.URL,
+		limit:     20,
+		since:     since,
+		posting: postingFlags{
+			policyPath: secret(t, testPostingPolicy(company)),
+			tokenPath:  secret(t, "fixture-ledger"),
+		},
+	}
+	inbox := numina.New(service.URL, "fixture-upload", service.Client())
+	posting, err := preparePosting(t.Context(), opts, credentials{numinaToken: "fixture-upload"}, service.Client(), inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !posting.options.Since.Equal(since) || !posting.options.ScanSince.Before(since) || posting.options.ScanSince.IsZero() {
+		t.Fatalf("posting eligibility starts at %s, scan starts at %s, want --since %s with older evidence included",
+			posting.options.Since, posting.options.ScanSince, since)
+	}
 }
 
 func TestPostingOnlyScansTheReadOnlySharedReceiptFolder(t *testing.T) {

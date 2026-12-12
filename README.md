@@ -48,7 +48,7 @@ caught by Numina's own missing-voucher reminder.
 | `mail.folder`          | Folder to read; empty means the inbox                                                                                                                      | `""`                              |
 | `existingSecret.name`  | Secret holding the keys `mail-password` and `numina-api-key`                                                                                               | required                          |
 | `schedule`, `timeZone` | When it runs                                                                                                                                               | `15 6 * * *`, `Europe/Copenhagen` |
-| `since`                | Only mail received on or after midnight UTC on this day (`YYYY-MM-DD`) is read, not midnight in `timeZone`; set it to the first day of the books in Numina | required                          |
+| `since`                | Earliest eligible mail receipt date in UTC (`YYYY-MM-DD`). Set it to the first day of the books in Numina. | required                          |
 | `limit`                | The most mails one run reads, 1–500                                                                                                                        | `100`                             |
 | `image.digest`         | Pin the exact image                                                                                                                                        | `""`                              |
 
@@ -131,6 +131,10 @@ Set `allowCardMatch` only for an approved card merchant whose bank line omits th
 The shorter date window and
 the complete mail and bank scans must still yield one match. Foreign payments require Numina's
 draft to carry the original amount, currency and rate that reconcile to the bank debit in DKK.
+
+Automatic posting requires both the receipt date and the email arrival time to
+be on or after `--since` and the posting policy's start. The posting pass also
+reads older mail within its bounded scan window to detect conflicting receipts.
 
 Bookkeeper verifies the link in Numina. It can attach a receipt to an unambiguous draft while the
 supplier, account or VAT coding awaits review. Booking requires the approved coding and a fresh

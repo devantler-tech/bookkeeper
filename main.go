@@ -130,7 +130,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		&opts.sinceDay,
 		"since",
 		"",
-		"read only mail received on or after this day, as YYYY-MM-DD in UTC",
+		"earliest eligible receipt day, as YYYY-MM-DD in UTC",
 	)
 	opts.posting.register(flags)
 	flags.StringVar(

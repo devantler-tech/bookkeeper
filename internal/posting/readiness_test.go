@@ -127,6 +127,13 @@ func TestVoucherCardAndForeignCurrencyMatch(t *testing.T) {
 
 	checkReadiness(t, []readinessCase{
 		{"approved card match without reference", useCard, posting.Attach},
+		{"approved card merchant with an exact bank reference", func(c *posting.Candidate) {
+			c.Policy.AllowCardMatch = true
+		}, posting.Attach},
+		{"approved card merchant with a different bank reference", func(c *posting.Candidate) {
+			c.Policy.AllowCardMatch = true
+			c.Bank.PaymentReference = "another-receipt"
+		}, posting.Hold},
 		{"card date outside the shorter window", func(c *posting.Candidate) {
 			useCard(c)
 			c.Bank.Date = "2026-03-07"

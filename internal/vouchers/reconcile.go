@@ -150,7 +150,11 @@ func readPostingMail(
 	}
 
 	// Match on calendar dates, allowing for supplier dates ahead of UTC.
-	firstDay := options.Since.UTC().Truncate(utcDay)
+	firstDay := options.Since
+	if !options.ScanSince.IsZero() && options.ScanSince.Before(firstDay) {
+		firstDay = options.ScanSince
+	}
+	firstDay = firstDay.UTC().Truncate(utcDay)
 	evidenceStart := firstDay.AddDate(0, 0, -1).Add(-posting.MaxPaymentDelay)
 
 	messages, err := box.PostingCandidates(ctx, folder, evidenceStart, options.Limit)
