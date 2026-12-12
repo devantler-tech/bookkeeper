@@ -15,8 +15,8 @@ const pdfWorkerPipeTimeout = 100 * time.Millisecond
 
 // RunReceiptPDFWorker extracts bounded receipt text over private process pipes.
 func RunReceiptPDFWorker(input io.Reader, output io.Writer) int {
-	data, err := io.ReadAll(io.LimitReader(input, maxReceiptBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxReceiptBytes {
+	data, valid := readReceiptPDFBytes(input)
+	if !valid {
 		return 1
 	}
 
@@ -25,12 +25,18 @@ func RunReceiptPDFWorker(input io.Reader, output io.Writer) int {
 		return 1
 	}
 
-	_, err = io.WriteString(output, text)
+	_, err := io.WriteString(output, text)
 	if err != nil {
 		return 1
 	}
 
 	return 0
+}
+
+func readReceiptPDFBytes(input io.Reader) ([]byte, bool) {
+	data, err := io.ReadAll(io.LimitReader(input, maxReceiptBytes+1))
+
+	return data, err == nil && len(data) > 0 && len(data) <= maxReceiptBytes
 }
 
 func readPDFInWorker(ctx context.Context, executable string, data []byte) (string, bool) {

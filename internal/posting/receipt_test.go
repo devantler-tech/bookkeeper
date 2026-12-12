@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -90,6 +91,13 @@ func TestReceiptTemplateReadsTheUploadedPDF(t *testing.T) {
 	_, matched = template.ReadPDF(t.Context(), document[:len(document)/2])
 	if matched {
 		t.Fatal("a truncated PDF should never qualify for posting")
+	}
+
+	template.UsePDFSocket(filepath.Join(t.TempDir(), "missing.sock"))
+
+	_, matched = template.ReadPDF(t.Context(), document)
+	if matched {
+		t.Fatal("an unavailable sidecar should leave the receipt for review")
 	}
 }
 

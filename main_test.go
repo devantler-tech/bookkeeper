@@ -142,6 +142,7 @@ func TestPostingFlagsRequireAnExplicitPolicyAndScopedToken(t *testing.T) {
 		{"--post-ready-vouchers"},
 		{"--posting-policy-file", "/policy.json"},
 		{"--numina-ledger-token-file", "/ledger-token"},
+		{"--receipt-pdf-sidecar"},
 	} {
 		var output bytes.Buffer
 

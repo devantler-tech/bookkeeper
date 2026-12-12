@@ -366,7 +366,36 @@ func execute(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if len(args) == 1 {
+		switch args[0] {
+		case posting.ServeReceiptPDFArg:
+			return serveReceiptPDF(ctx)
+		case posting.CheckReceiptPDFArg:
+			if posting.CheckReceiptPDFSocket(ctx, posting.ReceiptPDFSocketPath) {
+				return 0
+			}
+
+			return 1
+		}
+	}
+
 	return run(ctx, args, os.Stdout, newHTTPClient())
+}
+
+func serveReceiptPDF(ctx context.Context) int {
+	executable, err := os.Executable()
+	if err != nil {
+		return 1
+	}
+
+	err = posting.ServeReceiptPDFSocket(ctx, posting.ReceiptPDFSocketPath, executable)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "receipt PDF worker could not serve requests")
+
+		return 1
+	}
+
+	return 0
 }
 
 func main() {

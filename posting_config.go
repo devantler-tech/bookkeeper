@@ -36,9 +36,10 @@ var (
 )
 
 type postingFlags struct {
-	policyPath string
-	tokenPath  string
-	apply      bool
+	policyPath     string
+	tokenPath      string
+	apply          bool
+	receiptSidecar bool
 }
 
 func (p *postingFlags) register(flags *flag.FlagSet) {
@@ -60,10 +61,16 @@ func (p *postingFlags) register(flags *flag.FlagSet) {
 		false,
 		"attach and book vouchers that pass the posting policy",
 	)
+	flags.BoolVar(
+		&p.receiptSidecar,
+		"receipt-pdf-sidecar",
+		false,
+		"extract PDF text through the local receipt worker container",
+	)
 }
 
 func (p *postingFlags) validate() error {
-	if p.policyPath == "" && p.tokenPath == "" && !p.apply {
+	if p.policyPath == "" && p.tokenPath == "" && !p.apply && !p.receiptSidecar {
 		return nil
 	}
 
@@ -125,7 +132,7 @@ func preparePosting(
 		return disabled, err
 	}
 
-	err = configureReceiptPDFWorkers(sources)
+	err = configureReceiptPDFWorkers(sources, opts.posting.receiptSidecar)
 	if err != nil {
 		return disabled, err
 	}
@@ -154,7 +161,15 @@ func preparePosting(
 	}, nil
 }
 
-func configureReceiptPDFWorkers(sources []vouchers.PostingSource) error {
+func configureReceiptPDFWorkers(sources []vouchers.PostingSource, useSidecar bool) error {
+	if useSidecar {
+		for _, source := range sources {
+			source.Template.UsePDFSocket(posting.ReceiptPDFSocketPath)
+		}
+
+		return nil
+	}
+
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate the receipt PDF worker: %w", err)

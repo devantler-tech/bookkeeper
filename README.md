@@ -140,6 +140,10 @@ Receipt validation includes visible text printed by PDF form annotations.
 PDF extraction runs in a separate process with a four-second deadline. Linux caps the worker's
 writable data mappings at 80 MiB, including the Go runtime's reserved space. Receipts that
 exceed either limit stay in the receipt folder for review.
+The Helm chart runs that worker in a container with its own 96 MiB memory limit when
+posting is enabled in preview or apply mode. The collector sends only the PDF over a local
+Unix socket. The worker container mounts the socket directory, and the collector holds the
+mail and Numina credentials.
 
 Bookkeeper verifies the link in Numina. It can attach a receipt to an unambiguous draft while the
 supplier, account or VAT coding awaits review. Booking requires the approved coding and a fresh
