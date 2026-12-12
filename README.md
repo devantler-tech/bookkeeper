@@ -137,6 +137,8 @@ Automatic posting requires both the receipt date and the email arrival time to
 be on or after `--since` and the posting policy's start. The posting pass also
 reads older mail within its bounded scan window to detect conflicting receipts.
 Receipt validation includes visible text printed by PDF form annotations.
+PDF extraction runs in a separate process with a four-second deadline. A receipt that exceeds
+the deadline remains available for review.
 
 Bookkeeper verifies the link in Numina. It can attach a receipt to an unambiguous draft while the
 supplier, account or VAT coding awaits review. Booking requires the approved coding and a fresh

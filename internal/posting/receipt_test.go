@@ -1,6 +1,7 @@
 package posting_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -122,6 +123,18 @@ ET`
 		t.Fatal(
 			"expected to recognize a receipt with its vendor printed in a visible form annotation",
 		)
+	}
+
+	var workerOutput bytes.Buffer
+
+	status := posting.RunReceiptPDFWorker(bytes.NewReader(document), &workerOutput)
+	if status != 0 {
+		t.Fatal("expected the worker to extract the visible form text")
+	}
+
+	voucher, matched = receiptTemplate(t).ReadText(workerOutput.String())
+	if !matched || voucher.AmountMinor != 100000 {
+		t.Fatal("expected the worker output to retain the exact voucher facts")
 	}
 }
 

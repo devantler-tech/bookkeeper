@@ -52,6 +52,7 @@ type ReceiptTemplate struct {
 	reference, date   *regexp.Regexp
 	amount, currency  *regexp.Regexp
 	dateLayout        string
+	pdfText           func(context.Context, []byte) (string, bool)
 }
 
 // NewReceiptTemplate validates the field expressions before any mail is read.
@@ -84,8 +85,16 @@ func NewReceiptTemplate(fields ReceiptFields) (*ReceiptTemplate, error) {
 	}
 
 	template.dateLayout = fields.DateLayout
+	template.pdfText = extractReceiptText
 
 	return template, nil
+}
+
+// UsePDFWorker configures a Bookkeeper executable to parse vouchers in a separate process.
+func (t *ReceiptTemplate) UsePDFWorker(executable string) {
+	t.pdfText = func(ctx context.Context, data []byte) (string, bool) {
+		return readPDFInWorker(ctx, executable, data)
+	}
 }
 
 func compileField(pattern string, groups int) *regexp.Regexp {
@@ -113,6 +122,23 @@ func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, bo
 	ctx, cancel := context.WithTimeout(ctx, receiptTimeout)
 	defer cancel()
 
+	receipt, ok := t.pdfText(ctx, data)
+	if !ok {
+		return unrecognized, false
+	}
+
+	voucher, matched := t.ReadText(receipt)
+	if !matched {
+		return unrecognized, false
+	}
+
+	digest := sha256.Sum256(data)
+	voucher.SHA256 = hex.EncodeToString(digest[:])
+
+	return voucher, true
+}
+
+func extractReceiptText(ctx context.Context, data []byte) (string, bool) {
 	var options pdf.Options
 
 	options.Strict = true
@@ -124,18 +150,12 @@ func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, bo
 	doc, err := pdf.ExtractWithOptions(ctx, bytes.NewReader(data), int64(len(data)), options)
 	if err != nil || len(doc.Warnings) != 0 || doc.PageCount > maxReceiptPages ||
 		doc.PageCount != len(doc.Pages) {
-		return unrecognized, false
+		return "", false
 	}
 
-	voucher, matched := t.ReadText(doc.Text())
-	if !matched {
-		return unrecognized, false
-	}
+	text := doc.Text()
 
-	digest := sha256.Sum256(data)
-	voucher.SHA256 = hex.EncodeToString(digest[:])
-
-	return voucher, true
+	return text, len(text) <= maxReceiptText
 }
 
 // ReadText recognizes purchase facts in text from the voucher using exactly one of each field.

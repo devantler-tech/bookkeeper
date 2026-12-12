@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	address "net/mail"
+	"os"
 	"strings"
 	"time"
 
@@ -124,6 +125,11 @@ func preparePosting(
 		return disabled, err
 	}
 
+	err = configureReceiptPDFWorkers(sources)
+	if err != nil {
+		return disabled, err
+	}
+
 	token, err := readSecret(opts.posting.tokenPath)
 	if err != nil || token == creds.numinaToken || strings.ContainsAny(token, " \t") {
 		return disabled, errPostingToken
@@ -146,6 +152,19 @@ func preparePosting(
 		sources: sources,
 		apply:   opts.posting.apply,
 	}, nil
+}
+
+func configureReceiptPDFWorkers(sources []vouchers.PostingSource) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate the receipt PDF worker: %w", err)
+	}
+
+	for _, source := range sources {
+		source.Template.UsePDFWorker(executable)
+	}
+
+	return nil
 }
 
 func (p *postingRun) reconcile(

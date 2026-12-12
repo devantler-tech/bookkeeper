@@ -21,6 +21,7 @@ import (
 
 	"github.com/devantler-tech/bookkeeper/internal/mail"
 	"github.com/devantler-tech/bookkeeper/internal/numina"
+	"github.com/devantler-tech/bookkeeper/internal/posting"
 	"github.com/devantler-tech/bookkeeper/internal/vouchers"
 )
 
@@ -369,5 +370,9 @@ func execute(args []string) int {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == posting.ReceiptPDFWorkerArg {
+		os.Exit(posting.RunReceiptPDFWorker(os.Stdin, os.Stdout))
+	}
+
 	os.Exit(execute(os.Args[1:]))
 }
