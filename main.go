@@ -371,6 +371,10 @@ func execute(args []string) int {
 
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == posting.ReceiptPDFWorkerArg {
+		if !limitReceiptPDFWorkerMemory() {
+			os.Exit(1)
+		}
+
 		os.Exit(posting.RunReceiptPDFWorker(os.Stdin, os.Stdout))
 	}
 

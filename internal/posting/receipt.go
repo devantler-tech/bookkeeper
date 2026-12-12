@@ -111,7 +111,7 @@ func compileField(pattern string, groups int) *regexp.Regexp {
 }
 
 // ReadPDF extracts the exact voucher facts and the SHA-256 of the bytes that will be uploaded.
-// Incomplete, unreadable and unrecognized PDFs still go through ordinary upload for review.
+// Incomplete, unreadable and unrecognized PDFs stay in the receipt folder for review.
 func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, bool) {
 	var unrecognized Voucher
 

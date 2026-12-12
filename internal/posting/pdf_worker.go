@@ -37,7 +37,7 @@ func readPDFInWorker(ctx context.Context, executable string, data []byte) (strin
 	// CommandContext stops parser work that cannot observe cancellation within the PDF library.
 	command := exec.CommandContext(ctx, executable, ReceiptPDFWorkerArg)
 	command.Stdin = bytes.NewReader(data)
-	command.Env = []string{"GOMAXPROCS=1", "GOMEMLIMIT=64MiB"}
+	command.Env = []string{"GOMAXPROCS=1", "GOMEMLIMIT=24MiB"}
 	command.WaitDelay = pdfWorkerPipeTimeout
 
 	output, err := command.Output()
