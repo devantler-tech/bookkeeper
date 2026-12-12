@@ -11,6 +11,12 @@ import (
 	"github.com/giraffesyo/pdf/pdftest"
 )
 
+const receiptPDFFields = `1 0 0 1 40 680 Tm (Bill to: Test Company 001) Tj
+0 -18 Td (Reference: SYNTHETIC-4812) Tj
+0 -18 Td (Issued: 2026-03-01) Tj
+0 -18 Td (Total paid: 1,000.00 DKK) Tj
+ET`
+
 func TestReceiptTemplateRequiresUniquePurchaseFacts(t *testing.T) {
 	t.Parallel()
 
@@ -66,14 +72,7 @@ func TestReceiptTemplateReadsGroupedAmounts(t *testing.T) {
 func TestReceiptTemplateReadsTheUploadedPDF(t *testing.T) {
 	t.Parallel()
 
-	const content = `BT
-/F1 12 Tf
-40 700 Td (Synthetic Vendor) Tj
-0 -18 Td (Bill to: Test Company 001) Tj
-0 -18 Td (Reference: SYNTHETIC-4812) Tj
-0 -18 Td (Issued: 2026-03-01) Tj
-0 -18 Td (Total paid: 1,000.00 DKK) Tj
-ET`
+	const content = "BT /F1 12 Tf 40 700 Td (Synthetic Vendor) Tj\n" + receiptPDFFields
 
 	document := pdftest.Build(
 		1, pdftest.Catalog(2), pdftest.Pages(3),
@@ -97,16 +96,9 @@ ET`
 func TestReceiptTemplateReadsVisibleFormText(t *testing.T) {
 	t.Parallel()
 
-	const content = `BT
-/F1 12 Tf
-40 680 Td (Bill to: Test Company 001) Tj
-0 -18 Td (Reference: SYNTHETIC-4812) Tj
-0 -18 Td (Issued: 2026-03-01) Tj
-0 -18 Td (Total paid: 1,000.00 DKK) Tj
-ET`
-
 	const (
-		page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " +
+		content = "BT /F1 12 Tf\n" + receiptPDFFields
+		page    = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " +
 			"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>"
 		annotation = "<< /Type /Annot /Subtype /FreeText /Rect [40 704 340 725] /F 4 /AP << /N 7 0 R >> >>"
 		appearance = "/Type /XObject /Subtype /Form /BBox [0 0 300 21] /Resources << /Font << /F1 5 0 R >> >>"
