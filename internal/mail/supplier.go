@@ -23,6 +23,8 @@ import (
 
 const (
 	maxWireMessage   = 32 << 20
+	maxHeaderBytes   = 64 << 10
+	maxHeaderFields  = 128
 	maxDKIMChecks    = 8
 	maxMIMEDepth     = 8
 	maxMIMEParts     = 100
@@ -75,6 +77,11 @@ func supplierPDFs(
 	maxPDF int64,
 	lookup txtLookup,
 ) (map[[sha256.Size]byte]bool, error) {
+	prefix := raw[:min(len(raw), maxHeaderBytes)]
+	if !bytes.Contains(prefix, []byte("\r\n\r\n")) && !bytes.Contains(prefix, []byte("\n\n")) {
+		return nil, ErrUnverifiedSupplier
+	}
+
 	message, err := stdmail.ReadMessage(bytes.NewReader(raw))
 	if err != nil || maxPDF <= 0 {
 		return nil, ErrUnverifiedSupplier
@@ -110,6 +117,27 @@ func supplierPDFs(
 	return digests, nil
 }
 
+// Bound both the header inventory and each signature's signed-header list
+// before the DKIM verifier searches for signed header fields.
+func supplierHeaderFits(headers textproto.MIMEHeader) bool {
+	fields := 0
+	for _, values := range headers {
+		fields += len(values)
+	}
+
+	if fields > maxHeaderFields {
+		return false
+	}
+
+	for _, signature := range headers.Values("DKIM-Signature") {
+		if strings.Count(signature, ":") >= maxHeaderFields {
+			return false
+		}
+	}
+
+	return true
+}
+
 func supplierAlignment(sender string) (func(string) bool, error) {
 	domain := strings.ToLower(sender[strings.LastIndexByte(sender, '@')+1:])
 
@@ -132,7 +160,8 @@ func sameSender(header stdmail.Header, sender string) bool {
 
 func protectedHeaders(headers textproto.MIMEHeader) []string {
 	required := []string{"From", contentType}
-	if len(headers.Values(required[0])) != 1 || len(headers.Values(contentType)) != 1 {
+	if !supplierHeaderFits(headers) || len(headers.Values(required[0])) != 1 ||
+		len(headers.Values(contentType)) != 1 {
 		return nil
 	}
 

@@ -117,7 +117,6 @@ func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, bo
 
 	options.Strict = true
 	options.Pages = []pdf.PageRange{{First: 1, Last: maxReceiptPages}}
-	options.IgnoreAnnotationAppearances = true
 	options.Limits.MaxStreamBytes = maxPDFStream
 	options.Limits.MaxGlyphsPerPage = maxPDFGlyphs
 	options.Limits.MaxOperatorsPerPage = maxPDFOperators

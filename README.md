@@ -125,6 +125,7 @@ approved account and VAT code, and open accounting period. Before uploading, Boo
 the original message with DKIM. The signature must align with the configured sender's domain and
 cover the sender, MIME headers and complete body. The PDF downloaded through JMAP must match the
 decoded Base64 PDF in that signed message. Mail that fails these checks stays in the receipt folder.
+Mail with oversized header metadata also stays in the receipt folder for review.
 A temporary signing-key lookup failure stops the run and leaves matching for the next run.
 
 Set `allowCardMatch` only for an approved card merchant whose bank line omits the receipt reference.
@@ -135,6 +136,7 @@ draft to carry the original amount, currency and rate that reconcile to the bank
 Automatic posting requires both the receipt date and the email arrival time to
 be on or after `--since` and the posting policy's start. The posting pass also
 reads older mail within its bounded scan window to detect conflicting receipts.
+Receipt validation includes visible text printed by PDF form annotations.
 
 Bookkeeper verifies the link in Numina. It can attach a receipt to an unambiguous draft while the
 supplier, account or VAT coding awaits review. Booking requires the approved coding and a fresh

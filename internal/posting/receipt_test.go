@@ -93,6 +93,38 @@ ET`
 	}
 }
 
+func TestReceiptTemplateReadsVisibleFormText(t *testing.T) {
+	t.Parallel()
+
+	const content = `BT
+/F1 12 Tf
+40 680 Td (Bill to: Test Company 001) Tj
+0 -18 Td (Reference: SYNTHETIC-4812) Tj
+0 -18 Td (Issued: 2026-03-01) Tj
+0 -18 Td (Total paid: 1,000.00 DKK) Tj
+ET`
+
+	const (
+		page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] " +
+			"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>"
+		annotation = "<< /Type /Annot /Subtype /FreeText /Rect [40 704 340 725] /F 4 /AP << /N 7 0 R >> >>"
+		appearance = "/Type /XObject /Subtype /Form /BBox [0 0 300 21] /Resources << /Font << /F1 5 0 R >> >>"
+	)
+
+	document := pdftest.Build(
+		1, pdftest.Catalog(2), pdftest.Pages(3), page,
+		pdftest.Stream("", content), pdftest.Helvetica(), annotation,
+		pdftest.Stream(appearance, "BT /F1 12 Tf 0 8 Td (Synthetic Vendor) Tj ET"),
+	)
+
+	voucher, matched := receiptTemplate(t).ReadPDF(t.Context(), document)
+	if !matched || voucher.AmountMinor != 100000 {
+		t.Fatal(
+			"expected to recognize a receipt with its vendor printed in a visible form annotation",
+		)
+	}
+}
+
 func receiptTemplate(t *testing.T) *posting.ReceiptTemplate {
 	t.Helper()
 

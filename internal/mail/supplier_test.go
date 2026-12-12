@@ -103,6 +103,33 @@ func TestSupplierPDFsDoNotProceedWhenTheSigningKeyCannotBeChecked(t *testing.T) 
 	}
 }
 
+func TestSupplierPDFsLeaveExcessiveMailMetadataForReview(t *testing.T) {
+	t.Parallel()
+
+	private := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	raw := []byte(strings.Repeat("X-Fixture-Audit: archived\r\n", 128))
+	raw = append(raw, fixtureMessage()...)
+	signed := signedFixture(
+		t, raw, fixtureDomain, private, []string{"From", "MIME-Version", "Content-Type"},
+	)
+	lookups := 0
+	lookup := func(context.Context, string) ([]string, error) {
+		lookups++
+
+		return nil, nil
+	}
+
+	digests, err := mail.SupplierPDFsForTest(t.Context(), signed, fixtureSender, 1024, lookup)
+	if !errors.Is(err, mail.ErrUnverifiedSupplier) || len(digests) != 0 || lookups != 0 {
+		t.Fatalf(
+			"metadata before review: DNS lookups=%d, PDF count=%d, error=%v",
+			lookups,
+			len(digests),
+			err,
+		)
+	}
+}
+
 func fixtureMessage() []byte {
 	return []byte(strings.Join([]string{
 		"From: " + fixtureSender,
