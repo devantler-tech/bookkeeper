@@ -34,12 +34,6 @@ jobs:
           # cache-poisoning risk for runtime artifacts (see https://docs.zizmor.sh/audits/#cache-poisoning)
           cache: false
 
-      - name: Install Mockery
-        run: go install github.com/vektra/mockery/v3@v3.5.4
-
-      - name: Add Go bin to PATH
-        run: echo "$HOME/go/bin" >> "$GITHUB_PATH"
-
       # Builds what .goreleaser.yaml declares. This job builds no container
       # images, so it neither requests package permissions nor logs in to a
       # registry; a project that adds images grants and adds them itself.
