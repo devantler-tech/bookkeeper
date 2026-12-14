@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/devantler-tech/bookkeeper/internal/stripefees"
 )
 
 const (
@@ -68,7 +71,15 @@ func newStripeFeeFixture(t *testing.T) *stripeFeeFixture {
 		},
 	)
 
-	server := httptest.NewServer(mux)
+	fixture.client = newStripeFeeTestClient(t, mux)
+
+	return &fixture
+}
+
+func newStripeFeeTestClient(t *testing.T, handler http.Handler) *http.Client {
+	t.Helper()
+
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 
 	target, err := url.Parse(server.URL)
@@ -76,10 +87,10 @@ func newStripeFeeFixture(t *testing.T) *stripeFeeFixture {
 		t.Fatal(err)
 	}
 
-	fixture.client = newHTTPClient()
-	fixture.client.Transport = stripeFeeTransport{target: target}
+	client := newHTTPClient()
+	client.Transport = stripeFeeTransport{target: target}
 
-	return &fixture
+	return client
 }
 
 func (fixture *stripeFeeFixture) ledger(t *testing.T) http.HandlerFunc {
@@ -178,6 +189,61 @@ func TestStripeFeeSyncRejectsWrongCompany(t *testing.T) {
 
 	if fixture.writes.Load() != 0 {
 		t.Fatal("a draft was sent to the wrong company")
+	}
+}
+
+func TestStripeFeeLedgerDefersUnsupportedFeeBreakdowns(t *testing.T) {
+	t.Parallel()
+
+	const (
+		noExchangeRate = "null"
+		validDetails   = `[{"type":"stripe_fee","currency":"dkk","amount":359}]`
+	)
+
+	since := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	until := since.AddDate(0, 1, 0)
+
+	for _, test := range []struct {
+		name         string
+		exchangeRate string
+		feeDetails   string
+		wantFees     int
+		wantDeferred int
+	}{
+		{"valid DKK fee", noExchangeRate, validDetails, 1, 0},
+		{"currency conversion", "1.25", validDetails, 0, 1},
+		{"mixed fee types", noExchangeRate, `[{"type":"stripe_fee","currency":"dkk","amount":300},
+			{"type":"tax_fee","currency":"dkk","amount":59}]`, 0, 1},
+		{"detail total differs from fee", noExchangeRate, `[{"type":"stripe_fee","currency":"dkk","amount":358}]`, 0, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			ledger := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(
+					response,
+					`{"has_more":false,"data":[{"id":"txn_fee_fixture",
+					"reporting_category":"charge","currency":"dkk","status":"available",
+					"created":1769990400,"amount":20000,"fee":359,"net":19641,
+					"exchange_rate":%s,"fee_details":%s}]}`,
+					test.exchangeRate,
+					test.feeDetails,
+				)
+			})
+			client := newStripeFeeTestClient(t, ledger)
+
+			result, err := stripefees.Read(t.Context(), client, "fixture", since, until)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(result.Fees) != test.wantFees || result.Deferred != test.wantDeferred {
+				t.Fatalf(
+					"eligible fees = %d, deferred transactions = %d (want %d and %d)",
+					len(result.Fees), result.Deferred, test.wantFees, test.wantDeferred,
+				)
+			}
+		})
 	}
 }
 
