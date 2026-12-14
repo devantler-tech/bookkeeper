@@ -21,19 +21,21 @@ the owner. Booking, reconciliation and VAT stay in Numina.
 - `internal/stripefees` — reads Stripe balance transactions and validates DKK fee evidence.
 - `internal/vouchers` — the run: find invoice mail, upload its PDF/PNG/JPEG attachments, mark the mail.
 - `charts/bookkeeper` — the Helm chart (CronJob, ServiceAccount, values schema).
-- `CLAUDE.md` / `GEMINI.md` — exact one-line `@AGENTS.md` shims; never copy guidance into them.
+- `CLAUDE.md` and `GEMINI.md` import this file below a project instructions heading.
+  Keep all project guidance here.
 - `.claude/skills/maintain/SKILL.md` — the maintenance skill card; it defers to *Maintenance* below.
-- `.github/workflows/` — `ci.yaml` runs required checks. On `v*` tags, `cd.yaml` publishes
-  GoReleaser binaries and `publish.yaml` publishes the signed ko image and Helm chart to GHCR.
-  The chart pins the image digest and `.ko.yaml` sets the base image.
-  `template-sync.yaml` syncs template-owned files weekly, honoring `.templatesyncignore`.
-  The directory also includes the release, TODO and stale-issue workflows.
+- `.github/workflows/` includes `ci.yaml` for required checks and `cd.yaml` for GoReleaser binaries
+  on `v*` tags. `publish.yaml` publishes the keylessly signed ko image and Helm chart to GHCR on
+  `vX.Y.Z` release tags. The chart pins the image digest, and `.ko.yaml` sets the base image.
+  `template-sync.yaml` syncs weekly from `devantler-tech/application-template` using
+  `.templatesyncignore`. The other workflows are `release.yaml`, `todos.yaml`, and `stale-issues.yaml`.
 
 ## Validation
 
 Run before opening a PR:
 
 ```bash
+sh scripts/validate-agent-shims.test.sh
 go build ./... && go test -race ./...
 golangci-lint run
 helm lint charts/bookkeeper --values charts/bookkeeper/ci/test-values.yaml
