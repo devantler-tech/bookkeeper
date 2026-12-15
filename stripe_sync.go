@@ -141,7 +141,8 @@ func stripeFlags(args []string, output io.Writer) (stripeOptions, error) {
 	)
 	flags.IntVar(&opts.feeAccount, "stripe-fee-account", 0, "Numina Stripe fee expense account")
 
-	if err := parseStripeFlags(flags, args, errStripeFlags); err != nil {
+	err := parseStripeFlags(flags, args, errStripeFlags)
+	if err != nil {
 		return opts, err
 	}
 

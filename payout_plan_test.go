@@ -165,8 +165,8 @@ func sendPayoutRefusalFixture(
 func payoutPages(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 	t.Helper()
 
-	return func(response http.ResponseWriter, r *http.Request) {
-		checkPayoutFixtureRead(t, r, "rk_test_payout_fixture", map[string]string{
+	return func(response http.ResponseWriter, request *http.Request) {
+		checkPayoutFixtureRead(t, request, "rk_test_payout_fixture", map[string]string{
 			"destination":       payoutDestination,
 			"arrival_date[gte]": "1769472000",
 			"arrival_date[lt]":  "1772755200",
@@ -184,7 +184,7 @@ func payoutPages(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 			return
 		}
 
-		if r.URL.Query().Get("starting_after") != "po_collision_a" {
+		if request.URL.Query().Get("starting_after") != "po_collision_a" {
 			t.Error("payout cursor did not continue from the first page")
 		}
 
@@ -225,8 +225,8 @@ func payoutRowAt(
 func bankPagesForPayouts(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 	t.Helper()
 
-	return func(response http.ResponseWriter, r *http.Request) {
-		checkPayoutFixtureRead(t, r, "fixture-numina-read", map[string]string{
+	return func(response http.ResponseWriter, request *http.Request) {
+		checkPayoutFixtureRead(t, request, "fixture-numina-read", map[string]string{
 			"bank_account_id": payoutBank,
 			"text":            "stripe",
 			"state":           "unreconciled",
@@ -257,7 +257,7 @@ func bankPagesForPayouts(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 			return
 		}
 
-		if r.URL.Query().Get("offset") != "2" {
+		if request.URL.Query().Get("offset") != "2" {
 			t.Error("bank scan did not follow the supplied offset")
 		}
 
@@ -327,7 +327,12 @@ func payoutPlanArgs(t *testing.T) []string {
 	}
 }
 
-func checkPayoutFixtureRead(t *testing.T, request *http.Request, token string, filters map[string]string) {
+func checkPayoutFixtureRead(
+	t *testing.T,
+	request *http.Request,
+	token string,
+	filters map[string]string,
+) {
 	t.Helper()
 
 	if request.Header.Get("Authorization") != "Bearer "+token {

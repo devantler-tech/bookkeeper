@@ -140,7 +140,8 @@ func payoutPlanFlags(args []string, output io.Writer) (payoutPlanOptions, error)
 	flags.StringVar(&until, "until", "", "last Stripe arrival day, exclusive (YYYY-MM-DD UTC)")
 	flags.BoolVar(&opts.payouts.Live, "live", false, "read live payouts instead of sandbox payouts")
 
-	if err := parseStripeFlags(flags, args, errPayoutFlags); err != nil {
+	err := parseStripeFlags(flags, args, errPayoutFlags)
+	if err != nil {
 		return opts, err
 	}
 
