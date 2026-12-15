@@ -23,6 +23,33 @@ const (
 	sandboxModeJSON   = "false"
 )
 
+func TestStripePayoutPlanUsageAcceptsExample(t *testing.T) {
+	t.Parallel()
+
+	var output bytes.Buffer
+	run(t.Context(), nil, &output, nil)
+
+	_, help, found := strings.Cut(output.String(), "\nbookkeeper plan-stripe-payouts ")
+
+	example, _, ended := strings.Cut(help, " [flags]")
+	if !found || !ended {
+		t.Fatal("usage does not include a payout plan example")
+	}
+
+	values := strings.NewReplacer(
+		"<path>", "fixture-file",
+		"--stripe-payout-destination <id>", "--stripe-payout-destination "+payoutDestination,
+		"<id>", fixtureCompany,
+		"--since <YYYY-MM-DD>", "--since "+payoutSinceDay,
+		"--until <YYYY-MM-DD>", "--until 2026-03-01",
+	)
+
+	_, err := payoutPlanFlags(strings.Fields(values.Replace(example)), io.Discard)
+	if err != nil {
+		t.Fatalf("payout plan example is not accepted: %v", err)
+	}
+}
+
 func TestStripePayoutPlanFindsExclusiveBankMatchesWithoutWriting(t *testing.T) {
 	t.Parallel()
 

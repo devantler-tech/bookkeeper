@@ -41,7 +41,8 @@ const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.examp
 	--numina-token-file <path> (--since <YYYY-MM-DD> | --since-file <path>) [flags]
 bookkeeper sync-stripe-fees --stripe-key-file <path> --since <YYYY-MM-DD> --until <YYYY-MM-DD> [flags]
 bookkeeper plan-stripe-payouts --stripe-key-file <path> --numina-token-file <path>
-	--numina-company-id <id> --numina-bank-account-id <id> --since <YYYY-MM-DD> --until <YYYY-MM-DD> [flags]`
+	--stripe-payout-destination <id> --numina-company-id <id> --numina-bank-account-id <id>
+	--since <YYYY-MM-DD> --until <YYYY-MM-DD> [flags]`
 
 var (
 	errURLRequired      = errors.New("is required")
