@@ -20,6 +20,7 @@ const (
 	maxPages   = 50
 	pageSize   = 100
 	maxReply   = 2 << 20
+	dkk        = "dkk"
 )
 
 var (
@@ -63,9 +64,9 @@ type feeDetail struct {
 }
 
 //nolint:tagliatelle // The field names are defined by Stripe's API.
-type page struct {
-	HasMore *bool         `json:"has_more"`
-	Data    []transaction `json:"data"`
+type listPage[T any] struct {
+	HasMore *bool `json:"has_more"`
+	Data    []T   `json:"data"`
 }
 
 // Read walks the complete half-open reporting window before returning any fees.
@@ -81,7 +82,9 @@ func Read(
 	var out Result
 
 	for range maxPages {
-		next, err := readPage(ctx, client, key, since, until, cursor)
+		next, err := readPage[transaction](
+			ctx, client, key, apiURL, windowQuery("created", since, until, cursor),
+		)
 		if err != nil {
 			return Result{}, err
 		}
@@ -119,25 +122,28 @@ func Read(
 	return Result{}, errLimit
 }
 
-func readPage(
-	ctx context.Context,
-	client *http.Client,
-	key string,
-	since, until time.Time,
-	cursor string,
-) (page, error) {
+func windowQuery(field string, since, until time.Time, cursor string) url.Values {
 	query := url.Values{
-		"created[gte]": {strconv.FormatInt(since.Unix(), 10)},
-		"created[lt]":  {strconv.FormatInt(until.Unix(), 10)},
-		"limit":        {strconv.Itoa(pageSize)},
+		field + "[gte]": {strconv.FormatInt(since.Unix(), 10)},
+		field + "[lt]":  {strconv.FormatInt(until.Unix(), 10)},
+		"limit":         {strconv.Itoa(pageSize)},
 	}
 	if cursor != "" {
 		query.Set("starting_after", cursor)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL+"?"+query.Encode(), nil)
+	return query
+}
+
+func readPage[T any](
+	ctx context.Context,
+	client *http.Client,
+	key, endpoint string,
+	query url.Values,
+) (listPage[T], error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
 	if err != nil {
-		return page{}, errStripe
+		return listPage[T]{}, errStripe
 	}
 
 	req.Header.Set("Accept", "application/json")
@@ -146,35 +152,35 @@ func readPage(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return page{}, errStripe
+		return listPage[T]{}, errStripe
 	}
 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return page{}, fmt.Errorf("%w: HTTP %d", errStripe, resp.StatusCode)
+		return listPage[T]{}, fmt.Errorf("%w: HTTP %d", errStripe, resp.StatusCode)
 	}
 
-	return decodePage(resp.Body)
+	return decodePage[T](resp.Body)
 }
 
-func decodePage(response io.Reader) (page, error) {
+func decodePage[T any](response io.Reader) (listPage[T], error) {
 	body, err := io.ReadAll(io.LimitReader(response, maxReply+1))
 	if err != nil || len(body) > maxReply {
-		return page{}, errPage
+		return listPage[T]{}, errPage
 	}
 
-	var next page
+	var next listPage[T]
 	if json.Unmarshal(body, &next) != nil || next.HasMore == nil || next.Data == nil ||
 		len(next.Data) > pageSize || (*next.HasMore && len(next.Data) == 0) {
-		return page{}, errPage
+		return listPage[T]{}, errPage
 	}
 
 	return next, nil
 }
 
 func (txn transaction) eligible() bool {
-	if txn.Category != "charge" || txn.Currency != "dkk" || txn.Status != "available" ||
+	if txn.Category != "charge" || txn.Currency != dkk || txn.Status != "available" ||
 		txn.ExchangeRate != nil {
 		return false
 	}
@@ -189,7 +195,7 @@ func (txn transaction) validFeeBreakdown() bool {
 
 	remaining := txn.Fee
 	for _, detail := range txn.FeeDetails {
-		if detail.Type != "stripe_fee" || detail.Currency != "dkk" || detail.Amount <= 0 ||
+		if detail.Type != "stripe_fee" || detail.Currency != dkk || detail.Amount <= 0 ||
 			detail.Amount > remaining {
 			return false
 		}

@@ -60,9 +60,26 @@ type journalAnswer struct {
 
 // CheckDraftAccess detects credentials for the wrong company or with extra scopes.
 func (c *Client) CheckDraftAccess(ctx context.Context, company string) error {
-	answer, err := c.journalRequest(ctx, http.MethodGet, "/v1/me", nil, "")
+	valid, err := c.hasCompanyScopes(ctx, company, "journal:read", "journal:write")
 	if err != nil {
 		return err
+	}
+
+	if !valid {
+		return errDraftAccess
+	}
+
+	return nil
+}
+
+func (c *Client) hasCompanyScopes(
+	ctx context.Context,
+	company string,
+	expected ...string,
+) (bool, error) {
+	answer, err := c.journalRequest(ctx, http.MethodGet, "/v1/me", nil, "")
+	if err != nil {
+		return false, err
 	}
 
 	var credentials struct {
@@ -73,17 +90,24 @@ func (c *Client) CheckDraftAccess(ctx context.Context, company string) error {
 		Scopes   []string `json:"scopes"`
 	}
 
-	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &credentials) != nil ||
-		company == "" || credentials.Company.ID != company ||
-		credentials.AuthType != "oauth" || len(credentials.Scopes) != 2 ||
-		!slices.Contains(
-			credentials.Scopes,
-			"journal:read",
-		) || !slices.Contains(credentials.Scopes, "journal:write") {
-		return errDraftAccess
+	decodeErr := json.Unmarshal(answer.body, &credentials)
+	if decodeErr != nil {
+		return false, errUnreadable
 	}
 
-	return nil
+	if answer.status != http.StatusOK ||
+		company == "" || credentials.Company.ID != company ||
+		credentials.AuthType != "oauth" || len(credentials.Scopes) != len(expected) {
+		return false, nil
+	}
+
+	for _, scope := range expected {
+		if !slices.Contains(credentials.Scopes, scope) {
+			return false, nil
+		}
+	}
+
+	return true, nil
 }
 
 // CreateStripeFeeDraft submits one balanced draft. existing is true when Numina

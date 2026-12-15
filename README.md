@@ -104,3 +104,33 @@ When importing sales later, account for fees already drafted by this command.
 
 [Stripe balance transactions](https://docs.stripe.com/api/balance_transactions/list) ·
 [Numina journal entries](https://developers.numina.app/api/journal-entries.md)
+
+## Stripe payout matching
+
+`plan-stripe-payouts` compares paid automatic DKK payouts with unreconciled
+Stripe deposits in one Numina bank account. Use a separate restricted Stripe
+key with payout read access and a Numina OAuth token with only `bank:read`.
+Select the Stripe bank destination and its corresponding Numina bank account.
+Choose the sandbox company and bank account for test data.
+
+```bash
+bookkeeper plan-stripe-payouts --stripe-key-file ./stripe-payout-read-key \
+  --stripe-payout-destination <stripe-bank-account-id> \
+  --numina-token-file ./numina-bank-read-token \
+  --numina-company-id <company-id> --numina-bank-account-id <bank-account-id> \
+  --since 2026-02-01 --until 2026-03-01
+```
+
+The UTC window covers expected arrival dates and excludes `--until`. The
+command checks for the same amount during the five days after arrival or on
+the arrival day. It prefers a unique same-day line and keeps a line open if
+it can match more than one payout, including nearby payouts outside the report.
+It reports counts for matches, ambiguous matches, unmatched payouts and
+payouts it could not assess. Use `--live` with
+an explicitly selected live bank account and restricted live Stripe key.
+
+This command only reads. Review matches and reconcile transfers against
+Stripe clearing in Numina.
+
+[Stripe payouts](https://docs.stripe.com/api/payouts/list) ·
+[Numina OpenAPI reference](https://developers.numina.app/openapi.json)

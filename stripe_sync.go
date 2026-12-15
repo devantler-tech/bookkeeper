@@ -141,25 +141,40 @@ func stripeFlags(args []string, output io.Writer) (stripeOptions, error) {
 	)
 	flags.IntVar(&opts.feeAccount, "stripe-fee-account", 0, "Numina Stripe fee expense account")
 
-	err := flags.Parse(args)
-	if errors.Is(err, flag.ErrHelp) {
-		return opts, flag.ErrHelp
-	}
-
-	if err != nil || flags.NArg() != 0 || opts.keyFile == "" {
-		return opts, errStripeFlags
-	}
-
-	opts.since, opts.until, err = stripeWindow(since, until, lookback, time.Now())
+	err := parseStripeFlags(flags, args, errStripeFlags)
 	if err != nil {
 		return opts, err
 	}
+
+	if opts.keyFile == "" {
+		return opts, errStripeFlags
+	}
+
+	start, end, err := stripeWindow(since, until, lookback, time.Now())
+	if err != nil {
+		return opts, err
+	}
+
+	opts.since, opts.until = start, end
 
 	if opts.write && !opts.hasDraftDestination() {
 		return opts, errStripeDrafts
 	}
 
 	return opts, nil
+}
+
+func parseStripeFlags(flags *flag.FlagSet, args []string, usageError error) error {
+	err := flags.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return flag.ErrHelp
+	}
+
+	if err != nil || flags.NArg() != 0 {
+		return usageError
+	}
+
+	return nil
 }
 
 func stripeWindow(since, until string, days int, now time.Time) (time.Time, time.Time, error) {

@@ -71,12 +71,12 @@ func newStripeFeeFixture(t *testing.T) *stripeFeeFixture {
 		},
 	)
 
-	fixture.client = newStripeFeeTestClient(t, mux)
+	fixture.client = newStripeTestClient(t, mux)
 
 	return &fixture
 }
 
-func newStripeFeeTestClient(t *testing.T, handler http.Handler) *http.Client {
+func newStripeTestClient(t *testing.T, handler http.Handler) *http.Client {
 	t.Helper()
 
 	server := httptest.NewServer(handler)
@@ -230,7 +230,7 @@ func TestStripeFeeLedgerDefersUnsupportedFeeBreakdowns(t *testing.T) {
 					test.feeDetails,
 				)
 			})
-			client := newStripeFeeTestClient(t, ledger)
+			client := newStripeTestClient(t, ledger)
 
 			result, err := stripefees.Read(t.Context(), client, "fixture", since, until)
 			if err != nil {
