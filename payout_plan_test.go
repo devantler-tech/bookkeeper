@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +42,7 @@ func TestStripePayoutPlanFindsExclusiveBankMatchesWithoutWriting(t *testing.T) {
 		t.Errorf("unexpected payout plan request: %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 	})
-	client := payoutFixtureClient(t, mux)
+	client := newStripeTestClient(t, mux)
 
 	var output bytes.Buffer
 	if result := run(t.Context(), payoutPlanArgs(t), &output, client); result != 0 {
@@ -98,7 +96,7 @@ func TestStripePayoutPlanRefusesUntrustedProviderResponses(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			client := payoutFixtureClient(
+			client := newStripeTestClient(
 				t,
 				http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 					sendPayoutRefusalFixture(t, response, request, test)
@@ -168,14 +166,11 @@ func payoutPages(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 	t.Helper()
 
 	return func(response http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if r.Header.Get("Authorization") != "Bearer rk_test_payout_fixture" ||
-			query.Get("destination") != payoutDestination ||
-			query.Get(
-				"arrival_date[gte]",
-			) != "1769472000" || query.Get("arrival_date[lt]") != "1772755200" {
-			t.Error("payout access missed the requested sandbox, destination or overlap window")
-		}
+		checkPayoutFixtureRead(t, r, "rk_test_payout_fixture", map[string]string{
+			"destination":       payoutDestination,
+			"arrival_date[gte]": "1769472000",
+			"arrival_date[lt]":  "1772755200",
+		})
 
 		if pages.Add(1) == 1 {
 			_, _ = io.WriteString(response, `{"has_more":true,"data":[`+
@@ -189,7 +184,7 @@ func payoutPages(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 			return
 		}
 
-		if query.Get("starting_after") != "po_collision_a" {
+		if r.URL.Query().Get("starting_after") != "po_collision_a" {
 			t.Error("payout cursor did not continue from the first page")
 		}
 
@@ -231,13 +226,13 @@ func bankPagesForPayouts(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 	t.Helper()
 
 	return func(response http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		if r.Header.Get("Authorization") != "Bearer fixture-numina-read" ||
-			query.Get("bank_account_id") != payoutBank || query.Get("text") != "stripe" ||
-			query.Get("state") != "unreconciled" || query.Get("from_date") != payoutSinceDay ||
-			query.Get("to_date") != "2026-03-05" {
-			t.Error("bank read missed the configured account or required search filters")
-		}
+		checkPayoutFixtureRead(t, r, "fixture-numina-read", map[string]string{
+			"bank_account_id": payoutBank,
+			"text":            "stripe",
+			"state":           "unreconciled",
+			"from_date":       payoutSinceDay,
+			"to_date":         "2026-03-05",
+		})
 
 		if pages.Add(1) == 1 {
 			_, _ = io.WriteString(
@@ -262,7 +257,7 @@ func bankPagesForPayouts(t *testing.T, pages *atomic.Int32) http.HandlerFunc {
 			return
 		}
 
-		if query.Get("offset") != "2" {
+		if r.URL.Query().Get("offset") != "2" {
 			t.Error("bank scan did not follow the supplied offset")
 		}
 
@@ -332,19 +327,17 @@ func payoutPlanArgs(t *testing.T) []string {
 	}
 }
 
-func payoutFixtureClient(t *testing.T, handler http.Handler) *http.Client {
+func checkPayoutFixtureRead(t *testing.T, request *http.Request, token string, filters map[string]string) {
 	t.Helper()
 
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-
-	target, err := url.Parse(server.URL)
-	if err != nil {
-		t.Fatal(err)
+	if request.Header.Get("Authorization") != "Bearer "+token {
+		t.Errorf("%s used the wrong fixture credential", request.URL.Path)
 	}
 
-	client := newHTTPClient()
-	client.Transport = stripeFeeTransport{target: target}
-
-	return client
+	query := request.URL.Query()
+	for key, value := range filters {
+		if query.Get(key) != value {
+			t.Errorf("%s did not bind %q to %q", request.URL.Path, key, value)
+		}
+	}
 }

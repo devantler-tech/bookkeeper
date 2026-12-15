@@ -140,22 +140,22 @@ func payoutPlanFlags(args []string, output io.Writer) (payoutPlanOptions, error)
 	flags.StringVar(&until, "until", "", "last Stripe arrival day, exclusive (YYYY-MM-DD UTC)")
 	flags.BoolVar(&opts.payouts.Live, "live", false, "read live payouts instead of sandbox payouts")
 
-	err := flags.Parse(args)
-	if errors.Is(err, flag.ErrHelp) {
-		return opts, flag.ErrHelp
+	if err := parseStripeFlags(flags, args, errPayoutFlags); err != nil {
+		return opts, err
 	}
 
-	if err != nil || flags.NArg() != 0 || opts.keyFile == "" || opts.tokenFile == "" ||
+	if opts.keyFile == "" || opts.tokenFile == "" ||
 		!companyIDFormat.MatchString(opts.company) || !companyIDFormat.MatchString(opts.bank) ||
 		!payoutDestinationFormat.MatchString(opts.payouts.Destination) {
 		return opts, errPayoutFlags
 	}
 
-	opts.payouts.Since, opts.payouts.Until, err = stripeWindow(since, until, 0, time.Time{})
+	start, end, err := stripeWindow(since, until, 0, time.Time{})
 	if err != nil {
 		return opts, errPayoutFlags
 	}
 
+	opts.payouts.Since, opts.payouts.Until = start, end
 	opts.payouts.OverlapDays = payoutArrivalDays
 
 	return opts, nil
