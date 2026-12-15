@@ -5,7 +5,7 @@
 `devantler-tech/bookkeeper` sends supplier invoices and prepares Stripe fee drafts in
 [Numina](https://numina.app), a registered Danish bookkeeping system. The Helm
 chart runs `collect-vouchers` as a daily Kubernetes CronJob. `sync-stripe-fees`
-is a separate command with separate credentials. Every decision is a fixed rule: no AI, no model
+and `plan-stripe-payouts` use separate credentials. Every decision is a fixed rule: no AI, no model
 tokens. The module path is `github.com/devantler-tech/bookkeeper`, and the Go
 version is whatever `go.mod` declares.
 
@@ -17,8 +17,8 @@ the owner. Booking, reconciliation and VAT stay in Numina.
 
 - `main.go` — the CLI: flags, secret files, the HTTP client (no redirects), exit codes.
 - `internal/mail` — a JMAP client limited to reading mail and setting one keyword per call. It refuses any other method and never creates or destroys mail.
-- `internal/numina` — uploads vouchers with OCR and creates explicitly enabled Stripe fee drafts.
-- `internal/stripefees` — reads Stripe balance transactions and validates DKK fee evidence.
+- `internal/numina` — uploads vouchers with OCR, creates explicitly enabled Stripe fee drafts and reads bank lines.
+- `internal/stripefees` — reads Stripe balance transactions and payouts and validates the DKK evidence.
 - `internal/vouchers` — the run: find invoice mail, upload its PDF/PNG/JPEG attachments, mark the mail.
 - `charts/bookkeeper` — the Helm chart (CronJob, ServiceAccount, values schema).
 - `CLAUDE.md` and `GEMINI.md` import this file below a project instructions heading.
@@ -50,10 +50,11 @@ needed for sandbox acceptance.
 - **No private data in the repository, issues, PRs or logs.** No supplier
   names, amounts, mail subjects, file names or credentials. The program logs
   counts only; keep it that way.
-- **Keep the two commands' access separate.** Voucher collection reads mail, sets one
-  of two keywords and uploads vouchers. Stripe sync reads balances with a restricted key.
+- **Keep command access separate.** Voucher collection reads mail, sets one of two
+  keywords and uploads vouchers. Stripe fee sync reads balances with a restricted key.
   Its Numina access is limited to identifying the company, reading draft references and
-  explicitly enabled fee drafts. Booking and tax review belong in Numina.
+  explicitly enabled fee drafts. Payout matching reads Stripe payouts and uses read-only
+  access to one Numina bank account. Booking and tax review belong in Numina.
 - **Stdlib only.** `.golangci.yml`'s `depguard` allows the standard library and
   this module; adding a dependency needs a stated reason.
 
