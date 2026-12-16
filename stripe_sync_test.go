@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 const (
 	fixtureCompany = "00000000-0000-4000-8000-000000000025"
 	fixtureRef     = "bookkeeper:stripe-fee:txn_fixture_1"
+	fixtureCharge  = "charge"
 )
 
 type stripeFeeTransport struct {
@@ -108,15 +110,22 @@ func (fixture *stripeFeeFixture) ledger(t *testing.T) http.HandlerFunc {
 		case "":
 			_, _ = io.WriteString(
 				response,
-				`{"has_more":true,"data":[{"id":"txn_fixture_1","reporting_category":"charge",
+				`{"has_more":true,"data":[{"id":"txn_fixture_1","reporting_category":"charge","type":"charge",
 				"currency":"dkk","status":"available","created":1769990400,"amount":20000,"fee":359,"net":19641,
 				"fee_details":[{"type":"stripe_fee","currency":"dkk","amount":359}]}]}`,
 			)
 		case "txn_fixture_1":
 			_, _ = io.WriteString(
 				response,
-				`{"has_more":false,"data":[{"id":"txn_fixture_2","reporting_category":"payout",
-				"currency":"dkk","status":"available","created":1769990400,"amount":-19641,"fee":0,"net":-19641}]}`,
+				`{"has_more":false,"data":[
+				{"id":"txn_fixture_2","reporting_category":"payout","created":1769990400},
+				{"id":"txn_fixture_3","reporting_category":"charge","type":"payment","currency":"dkk",
+				"status":"available","created":1769990400,"amount":20000,"fee":359,"net":19641,
+				"fee_details":[{"type":"stripe_fee","currency":"dkk","amount":359}]},
+				{"id":"txn_fixture_4","reporting_category":"refund","created":1769990400},
+				{"id":"txn_fixture_5","reporting_category":"dispute","created":1769990400},
+				{"id":"txn_fixture_6","reporting_category":"payout_reversal","created":1769990400},
+				{"id":"txn_fixture_7","reporting_category":"fixture_provider_category","created":1769990400}]}`,
 			)
 		default:
 			t.Error("Stripe request did not continue from the previous page")
@@ -164,7 +173,30 @@ func TestStripeFeeSyncDryRunAndReplay(t *testing.T) {
 	fixture := newStripeFeeFixture(t)
 	args := feeReadArgs(t)
 
-	assertFeeRun(t, fixture.client, args, 0, `"eligible":1`)
+	var output strings.Builder
+	if exit := run(t.Context(), args, &output, fixture.client); exit != 0 {
+		t.Fatalf("dry run failed: %s", output.String())
+	}
+
+	var report struct {
+		Summary stripeSummary `json:"summary"`
+	}
+
+	err := json.Unmarshal([]byte(output.String()), &report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if report.Summary.Eligible != 1 || report.Summary.Deferred != 6 {
+		t.Fatalf("expected one eligible card fee and six deferred rows: %s", output.String())
+	}
+
+	wantActivity := map[string]int{
+		fixtureCharge: 2, "payout": 1, "refund": 1, "dispute": 1, "payout_reversal": 1, "other": 1,
+	}
+	if !maps.Equal(report.Summary.Activity, wantActivity) {
+		t.Fatalf("activity = %v, want %v", report.Summary.Activity, wantActivity)
+	}
 
 	if fixture.writes.Load() != 0 || fixture.reads.Load() != 2 {
 		t.Fatal("dry run must read both pages without writing")
@@ -205,16 +237,22 @@ func TestStripeFeeLedgerDefersUnsupportedFeeBreakdowns(t *testing.T) {
 
 	for _, test := range []struct {
 		name         string
+		kind         string
 		exchangeRate string
 		feeDetails   string
 		wantFees     int
 		wantDeferred int
 	}{
-		{"valid DKK fee", noExchangeRate, validDetails, 1, 0},
-		{"currency conversion", "1.25", validDetails, 0, 1},
-		{"mixed fee types", noExchangeRate, `[{"type":"stripe_fee","currency":"dkk","amount":300},
+		{"valid DKK fee", fixtureCharge, noExchangeRate, validDetails, 1, 0},
+		{"alternative payment", "payment", noExchangeRate, validDetails, 0, 1},
+		{"empty transaction type", "", noExchangeRate, validDetails, 0, 1},
+		{"currency conversion", fixtureCharge, "1.25", validDetails, 0, 1},
+		{"mixed fee types", fixtureCharge, noExchangeRate, `[{"type":"stripe_fee","currency":"dkk","amount":300},
 			{"type":"tax_fee","currency":"dkk","amount":59}]`, 0, 1},
-		{"detail total differs from fee", noExchangeRate, `[{"type":"stripe_fee","currency":"dkk","amount":358}]`, 0, 1},
+		{
+			"detail total differs from fee", fixtureCharge, noExchangeRate,
+			`[{"type":"stripe_fee","currency":"dkk","amount":358}]`, 0, 1,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,9 +261,10 @@ func TestStripeFeeLedgerDefersUnsupportedFeeBreakdowns(t *testing.T) {
 				_, _ = fmt.Fprintf(
 					response,
 					`{"has_more":false,"data":[{"id":"txn_fee_fixture",
-					"reporting_category":"charge","currency":"dkk","status":"available",
+					"reporting_category":"charge","type":%q,"currency":"dkk","status":"available",
 					"created":1769990400,"amount":20000,"fee":359,"net":19641,
 					"exchange_rate":%s,"fee_details":%s}]}`,
+					test.kind,
 					test.exchangeRate,
 					test.feeDetails,
 				)
