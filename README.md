@@ -96,11 +96,15 @@ access token of a registered Numina integration with `journal:read` and `journal
 must keep the OAuth token file current. Use the sandbox company ID for sandbox Stripe
 data. `--live` explicitly selects live Stripe and requires a live restricted key.
 
-Each draft debits expenses and credits Stripe clearing for the fee recorded on a
-settled DKK charge. Stable references make overlapping runs and retries safe. Booked
+Each draft debits expenses and credits Stripe clearing for the fee on a settled
+DKK card charge. Stable references make overlapping runs and retries safe. Booked
 and canceled entries keep their references. Review drafts in Numina before booking.
-Payouts, sales, refunds, mixed fees and foreign-currency activity are counted as deferred.
-When importing sales later, account for fees already drafted by this command.
+
+The summary counts rows skipped for fee drafting as `deferred`. Its `activity`
+totals group the whole Stripe ledger window, including charges whose fees are
+eligible. Charges, refunds, payouts, disputes, fees and their recognized reversals
+appear by reporting category. Other categories are grouped under `other`. Account
+for the fee drafts from this command when importing sales later.
 
 [Stripe balance transactions](https://docs.stripe.com/api/balance_transactions/list) ·
 [Numina journal entries](https://developers.numina.app/api/journal-entries.md)

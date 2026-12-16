@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	charge     = "charge"
 	apiURL     = "https://api.stripe.com/v1/balance_transactions"
 	apiVersion = "2026-11-18.endive"
 	maxPages   = 50
@@ -36,16 +37,19 @@ type Fee struct {
 	Amount        int64
 }
 
-// Result separates eligible fees from rows this importer leaves for review.
+// Result contains eligible fees, the number of skipped rows and activity counts
+// for the complete reporting window.
 type Result struct {
 	Fees     []Fee
 	Deferred int
+	Activity map[string]int
 }
 
 //nolint:tagliatelle // The field names are defined by Stripe's API.
 type transaction struct {
 	ID           string       `json:"id"`
 	Category     string       `json:"reporting_category"`
+	Type         string       `json:"type"`
 	Currency     string       `json:"currency"`
 	Status       string       `json:"status"`
 	ExchangeRate *json.Number `json:"exchange_rate"`
@@ -78,7 +82,7 @@ func Read(
 	cursor := ""
 	seen := make(map[string]struct{})
 
-	var out Result
+	out := Result{Fees: nil, Deferred: 0, Activity: make(map[string]int)}
 
 	for range maxPages {
 		next, err := readPage(ctx, client, key, since, until, cursor)
@@ -97,6 +101,7 @@ func Read(
 			}
 
 			seen[txn.ID] = struct{}{}
+			out.Activity[activityCategory(txn.Category)]++
 
 			if txn.eligible() {
 				out.Fees = append(out.Fees, Fee{
@@ -179,7 +184,17 @@ func (txn transaction) eligible() bool {
 		return false
 	}
 
-	return txn.validFeeBreakdown()
+	return txn.Type == charge && txn.validFeeBreakdown()
+}
+
+func activityCategory(category string) string {
+	switch category {
+	case charge, "refund", "partial_capture_reversal", "payout", "payout_reversal",
+		"dispute", "dispute_reversal", "fee":
+		return category
+	default:
+		return "other"
+	}
 }
 
 func (txn transaction) validFeeBreakdown() bool {

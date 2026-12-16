@@ -47,10 +47,11 @@ type stripeOptions struct {
 }
 
 type stripeSummary struct {
-	Eligible int `json:"eligible"`
-	Deferred int `json:"deferred"`
-	Drafted  int `json:"drafted"`
-	Existing int `json:"existing"`
+	Eligible int            `json:"eligible"`
+	Deferred int            `json:"deferred"`
+	Drafted  int            `json:"drafted"`
+	Existing int            `json:"existing"`
+	Activity map[string]int `json:"activity"`
 }
 
 func runStripeFees(
@@ -90,6 +91,7 @@ func runStripeFees(
 		Deferred: result.Deferred,
 		Drafted:  0,
 		Existing: 0,
+		Activity: result.Activity,
 	}
 
 	if opts.write {
