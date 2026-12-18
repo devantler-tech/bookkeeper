@@ -74,6 +74,13 @@ func New(baseURL, token string, httpClient *http.Client) *Client {
 	}
 }
 
+// VerifyCompany checks the upload key's company before any voucher is sent.
+func (c *Client) VerifyCompany(ctx context.Context, expectedID string) error {
+	_, err := OpenLedger(ctx, c.baseURL, c.token, expectedID, c.http)
+
+	return err
+}
+
 // UploadToInbox sends one file to the company's inbox and asks Numina to read it (OCR). Numina
 // answers a file it already has with the existing document, so a retry never creates a duplicate.
 func (c *Client) UploadToInbox(

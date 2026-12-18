@@ -21,6 +21,7 @@ import (
 
 	"github.com/devantler-tech/bookkeeper/internal/mail"
 	"github.com/devantler-tech/bookkeeper/internal/numina"
+	"github.com/devantler-tech/bookkeeper/internal/posting"
 	"github.com/devantler-tech/bookkeeper/internal/vouchers"
 )
 
@@ -66,6 +67,7 @@ type options struct {
 	sinceDay         string // calendar day supplied directly or in the file
 	sinceFile        string
 	since            time.Time // sinceDay's midnight in UTC, set by validate
+	posting          postingFlags
 }
 
 // credentials are the secrets read from the files the flags name.
@@ -129,8 +131,9 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		&opts.sinceDay,
 		"since",
 		"",
-		"read only mail received on or after this day, as YYYY-MM-DD in UTC",
+		"earliest eligible receipt day, as YYYY-MM-DD in UTC",
 	)
+	opts.posting.register(flags)
 	flags.StringVar(
 		&opts.sinceFile,
 		"since-file",
@@ -189,7 +192,7 @@ func (o *options) validate() error {
 
 	o.since = since
 
-	return nil
+	return o.posting.validate()
 }
 
 func (o *options) readFileSettings() error {
@@ -244,9 +247,34 @@ func collectVouchers(
 	httpClient *http.Client,
 	log *slog.Logger,
 ) int {
-	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	inbox := numina.New(opts.numinaURL, creds.numinaToken, httpClient)
-	opt := vouchers.Options{Folder: opts.folder, Limit: opts.limit, Since: opts.since}
+
+	posting, err := preparePosting(ctx, opts, creds, httpClient, inbox)
+	if err != nil {
+		log.Error("voucher posting configuration refused", "error", err.Error())
+
+		return 1
+	}
+
+	if posting.account != "" {
+		box := mail.NewShared(
+			opts.mailURL, opts.mailUser, creds.mailPassword, posting.account, httpClient,
+		)
+
+		err := posting.reconcile(ctx, box, inbox, log)
+		if err != nil {
+			log.Error("voucher posting run stopped", "error", err.Error())
+
+			return 1
+		}
+
+		return 0
+	}
+
+	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
+	opt := vouchers.Options{
+		Folder: opts.folder, Limit: opts.limit, Since: opts.since, ScanSince: time.Time{},
+	}
 
 	sum, err := vouchers.Collect(ctx, box, inbox, opt, log)
 	if err != nil {
@@ -293,17 +321,9 @@ func readSecret(path string) (string, error) {
 		return "", errNoSecretFile
 	}
 
-	file, err := os.Open(filepath.Clean(path))
+	data, err := readBoundedFile(path, maxSecretBytes)
 	if err != nil {
-		return "", errSecretUnreadable
-	}
-
-	// The file is only read, so a failed close loses nothing.
-	defer func() { _ = file.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(file, maxSecretBytes+1))
-	if err != nil || len(data) > maxSecretBytes {
-		return "", errSecretUnreadable
+		return "", err
 	}
 
 	secret := strings.TrimRight(string(data), "\r\n")
@@ -312,6 +332,23 @@ func readSecret(path string) (string, error) {
 	}
 
 	return secret, nil
+}
+
+func readBoundedFile(path string, limit int64) ([]byte, error) {
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil, errSecretUnreadable
+	}
+
+	// The file is only read, so a failed close loses nothing.
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, errSecretUnreadable
+	}
+
+	return data, nil
 }
 
 func newHTTPClient() *http.Client {
@@ -329,9 +366,46 @@ func execute(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if len(args) == 1 {
+		switch args[0] {
+		case posting.ServeReceiptPDFArg:
+			return serveReceiptPDF(ctx)
+		case posting.CheckReceiptPDFArg:
+			if posting.CheckReceiptPDFSocket(ctx, posting.ReceiptPDFSocketPath) {
+				return 0
+			}
+
+			return 1
+		}
+	}
+
 	return run(ctx, args, os.Stdout, newHTTPClient())
 }
 
+func serveReceiptPDF(ctx context.Context) int {
+	executable, err := os.Executable()
+	if err != nil {
+		return 1
+	}
+
+	err = posting.ServeReceiptPDFSocket(ctx, posting.ReceiptPDFSocketPath, executable)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "receipt PDF worker could not serve requests")
+
+		return 1
+	}
+
+	return 0
+}
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == posting.ReceiptPDFWorkerArg {
+		if !limitReceiptPDFWorkerMemory() {
+			os.Exit(1)
+		}
+
+		os.Exit(posting.RunReceiptPDFWorker(os.Stdin, os.Stdout))
+	}
+
 	os.Exit(execute(os.Args[1:]))
 }
