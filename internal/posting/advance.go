@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/devantler-tech/bookkeeper/internal/numina"
 )
@@ -95,13 +96,48 @@ func bookAndConfirm(ctx context.Context, ledger Ledger, before Candidate) (Outco
 		return Deferred, nil
 	case readErr != nil:
 		return Deferred, fmt.Errorf("confirm Numina posting: %w", readErr)
-	case sameRecords(before, after) && posted(after):
+	case sameRecords(before, after) && posted(after) && matchesBookedJournal(before, after):
 		return Posted, nil
 	case writeErr != nil:
 		return Deferred, fmt.Errorf("book Numina draft: %w", writeErr)
 	default:
 		return Deferred, errBookingUnconfirmed
 	}
+}
+
+func matchesBookedJournal(before, after Candidate) bool {
+	if after.Entry.Date != before.Entry.Date ||
+		after.Entry.ContactID != before.Entry.ContactID ||
+		after.Entry.InvoiceID != before.Entry.InvoiceID ||
+		after.Bank.Date != before.Bank.Date ||
+		after.Bank.LedgerAccountNumber != before.Bank.LedgerAccountNumber {
+		return false
+	}
+
+	return matchesBookedLines(before, after)
+}
+
+// Booking splits VAT into separate ledger lines. The expense and bank accounts
+// remain identifiable, and the bank credit still has the full payment amount.
+func matchesBookedLines(before, after Candidate) bool {
+	bankCredit, beforeOK := minorUnits(before.Bank.Amount)
+	confirmedCredit, afterOK := minorUnits(after.Bank.Amount)
+
+	if !beforeOK || !afterOK || confirmedCredit != bankCredit {
+		return false
+	}
+
+	expense, credit := paymentLines(before.Entry, before.Bank.LedgerAccountNumber)
+	matchesExpense := slices.ContainsFunc(after.Entry.Lines, func(line numina.JournalLine) bool {
+		return line.AccountID == expense.AccountID && line.AccountNumber == expense.AccountNumber &&
+			line.Currency == expense.Currency
+	})
+	matchesCredit := slices.ContainsFunc(after.Entry.Lines, func(line numina.JournalLine) bool {
+		return line.AccountID == credit.AccountID && line.AccountNumber == credit.AccountNumber &&
+			lineMatches(line, bankCredit, localCurrency, "") && localRate(line.Rate)
+	})
+
+	return matchesExpense && matchesCredit
 }
 
 func sameRecords(before, after Candidate) bool {
