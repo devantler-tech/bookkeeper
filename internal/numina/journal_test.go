@@ -14,6 +14,15 @@ import (
 	"github.com/devantler-tech/bookkeeper/internal/numina"
 )
 
+func newTestJournalClient(t *testing.T, handler http.Handler) *numina.Client {
+	t.Helper()
+
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	return numina.New(server.URL, "fixture-only", server.Client())
+}
+
 func TestCanceledStripeFeeIsNotRecreatedAfterTheRequestExpires(t *testing.T) {
 	t.Parallel()
 
@@ -41,11 +50,7 @@ func TestCanceledStripeFeeIsNotRecreatedAfterTheRequestExpires(t *testing.T) {
 			`{"id":"new","external_reference":"bookkeeper:stripe-fee:txn_fixture","status":"open"}`,
 		)
 	})
-	server := httptest.NewServer(mux)
-
-	defer server.Close()
-
-	client := numina.New(server.URL, "fixture-only", server.Client())
+	client := newTestJournalClient(t, mux)
 
 	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee(), allowFixtureDraft)
 	if !existing || err != nil || posts.Load() != 0 {
@@ -81,7 +86,8 @@ func TestStripeFeeMatchesPreviouslyRecordedAccounting(t *testing.T) {
 		t.Run(trial.name, func(t *testing.T) {
 			t.Parallel()
 
-			server := httptest.NewServer(
+			client := newTestJournalClient(
+				t,
 				http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 					if request.Method != http.MethodGet ||
 						request.URL.Query().Get("external_reference") != fixtureReference {
@@ -94,9 +100,6 @@ func TestStripeFeeMatchesPreviouslyRecordedAccounting(t *testing.T) {
 					writeFixtureJournalPage(writer, trial.rows)
 				}),
 			)
-			defer server.Close()
-
-			client := numina.New(server.URL, "fixture-only", server.Client())
 
 			existing, err := client.CreateStripeFeeDraft(
 				t.Context(),
@@ -159,10 +162,8 @@ func newConcurrentStripeJournal(t *testing.T) *numina.Client {
 			_, _ = io.WriteString(writer, entries)
 		},
 	)
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
 
-	return numina.New(server.URL, "fixture-only", server.Client())
+	return newTestJournalClient(t, mux)
 }
 
 func TestStripeFeeLookupAfterAConcurrentConflict(t *testing.T) {
@@ -211,11 +212,7 @@ func TestStripeFeeRefusesChangedIdempotencyRequest(t *testing.T) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = io.WriteString(w, `{"error":"idempotency_key_reused"}`)
 	})
-	server := httptest.NewServer(mux)
-
-	defer server.Close()
-
-	client := numina.New(server.URL, "fixture-only", server.Client())
+	client := newTestJournalClient(t, mux)
 
 	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee(), allowFixtureDraft)
 	if existing || err == nil || !strings.Contains(err.Error(), "review it in Numina") ||
@@ -236,7 +233,8 @@ func TestStripeDraftRetriesIdenticalRateLimitedRequest(t *testing.T) {
 
 	var attempts atomic.Int32
 
-	server := httptest.NewServer(
+	client := newTestJournalClient(
+		t,
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.Method == http.MethodGet {
 				writeFixtureJournalPage(writer, "")
@@ -265,9 +263,6 @@ func TestStripeDraftRetriesIdenticalRateLimitedRequest(t *testing.T) {
 			)
 		}),
 	)
-	defer server.Close()
-
-	client := numina.New(server.URL, "fixture-only", server.Client())
 
 	var waits []time.Duration
 
