@@ -39,6 +39,9 @@ exits non-zero when a mail failed, so a failed Job shows up in your cluster's al
 carry counts only, never senders, subjects, file names or mail IDs. An invoice it misses is still
 caught by Numina's own missing-voucher reminder.
 
+For help automating another workflow between systems, see
+[Devantler Tech’s integration services](https://devantler.tech/#services).
+
 ## Inputs
 
 | Value                  | Meaning                                                                                                    | Default                           |
