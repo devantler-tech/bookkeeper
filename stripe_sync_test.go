@@ -22,8 +22,10 @@ const (
 	fixtureRef     = "bookkeeper:stripe-fee:txn_fixture_1"
 	fixtureEntry   = `{"id":"fixture-entry","external_reference":"` + fixtureRef + `",
 		"date":"2026-02-02","status":"open","state":"draft",
-		"lines":[{"account_number":3330,"amount":3.59,"amount_dkk":3.59,"currency_code":"DKK","vat_code":null},
-		         {"account_number":6600,"amount":-3.59,"amount_dkk":-3.59,"currency_code":"DKK","vat_code":null}]}`
+		"lines":[
+			{"account_number":3330,"amount":3.59,"amount_dkk":3.59,"currency_code":"DKK","vat_code":null},
+			{"account_number":6600,"amount":-3.59,"amount_dkk":-3.59,"currency_code":"DKK","vat_code":null}
+		]}`
 )
 
 type stripeFeeTransport struct {
