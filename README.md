@@ -96,12 +96,20 @@ access token of a registered Numina integration with `journal:read` and `journal
 must keep the OAuth token file current. Use the sandbox company ID for sandbox Stripe
 data. `--live` explicitly selects live Stripe and requires a live restricted key.
 
+Set `--fee-register-dir` to an existing private, persistent directory. Provision it
+once for the importer and include it in backups. Its `stripe-fee-register` file has
+three lines: `bookkeeper-stripe-fees-v1`, the configured Numina company ID, and
+`test` or `live`. Each import for that company and mode must use the same directory.
+Restore the register before restarting writes after storage loss.
+
 Each draft debits expenses and credits Stripe clearing for the fee recorded on a
 settled DKK charge. Bookkeeper looks up the fee’s reference before sending a draft.
 Existing drafts and booked entries must match the expected date, accounts and DKK amounts.
-Canceled entries still in Numina are left alone. Deleted unbooked drafts disappear from
-Numina’s lookup, so scheduled writes also need a durable import record. Review drafts in
-Numina before booking.
+Canceled entries still in Numina are left alone. Before a new submission, Bookkeeper
+records its reference in the register. If Numina cannot confirm a recorded fee, it is
+counted under `review` and left for manual reconciliation. Other fees still proceed.
+A run with unresolved fees exits unsuccessfully so monitoring can flag it. Review drafts
+in Numina before booking.
 Payouts, sales, refunds, mixed fees and foreign-currency activity are counted as deferred.
 When importing sales later, account for fees already drafted by this command.
 

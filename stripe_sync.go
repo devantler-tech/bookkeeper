@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -30,12 +31,13 @@ var (
 		"provide a stripe key file and a reporting window of up to 31 days",
 	)
 	errStripeDrafts = errors.New(
-		"draft writes require a Numina token file, company ID and two different account numbers",
+		"draft writes require a Numina token file, company ID, two different accounts and a fee register",
 	)
 )
 
 type stripeOptions struct {
 	keyFile        string
+	registerDir    string
 	tokenFile      string
 	company        string
 	balanceAccount int
@@ -51,6 +53,7 @@ type stripeSummary struct {
 	Deferred int `json:"deferred"`
 	Drafted  int `json:"drafted"`
 	Existing int `json:"existing"`
+	Review   int `json:"review"`
 }
 
 func runStripeFees(
@@ -90,6 +93,7 @@ func runStripeFees(
 		Deferred: result.Deferred,
 		Drafted:  0,
 		Existing: 0,
+		Review:   0,
 	}
 
 	if opts.write {
@@ -126,6 +130,12 @@ func stripeFlags(args []string, output io.Writer) (stripeOptions, error) {
 		"read live Stripe activity instead of sandbox activity",
 	)
 	flags.BoolVar(&opts.write, "write-drafts", false, "create Numina fee drafts")
+	flags.StringVar(
+		&opts.registerDir,
+		"fee-register-dir",
+		"",
+		"existing durable register for this mode and company",
+	)
 	flags.StringVar(
 		&opts.tokenFile,
 		"numina-token-file",
@@ -184,7 +194,9 @@ func stripeWindow(since, until string, days int, now time.Time) (time.Time, time
 }
 
 func (opts stripeOptions) hasDraftDestination() bool {
-	return opts.tokenFile != "" && companyIDFormat.MatchString(opts.company) &&
+	filesConfigured := opts.tokenFile != "" && opts.registerDir != ""
+
+	return filesConfigured && companyIDFormat.MatchString(opts.company) &&
 		opts.balanceAccount > 0 && opts.feeAccount > 0 && opts.balanceAccount != opts.feeAccount
 }
 
@@ -203,6 +215,12 @@ func writeStripeFees(
 	fees []stripefees.Fee,
 	summary *stripeSummary,
 ) error {
+	root, err := openStripeFeeRegister(opts.registerDir, opts.company, opts.live)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
 	accessToken, err := readSecret(opts.tokenFile)
 	if err != nil {
 		return err
@@ -215,6 +233,21 @@ func writeStripeFees(
 		return fmt.Errorf("check numina draft access: %w", err)
 	}
 
+	return submitStripeFees(ctx, journal, root, opts, fees, summary)
+}
+
+func submitStripeFees(
+	ctx context.Context,
+	journal *numina.Client,
+	root *os.Root,
+	opts stripeOptions,
+	fees []stripefees.Fee,
+	summary *stripeSummary,
+) error {
+	reserve := func(reference string, hasEntry bool) error {
+		return recordStripeFee(root, reference, hasEntry)
+	}
+
 	for _, fee := range fees {
 		existing, writeErr := journal.CreateStripeFeeDraft(ctx, numina.StripeFeeDraft{
 			TransactionID:  fee.TransactionID,
@@ -222,7 +255,13 @@ func writeStripeFees(
 			Amount:         fee.Amount,
 			BalanceAccount: opts.balanceAccount,
 			FeeAccount:     opts.feeAccount,
-		})
+		}, reserve)
+		if errors.Is(writeErr, errStripeReview) {
+			summary.Review++
+
+			continue
+		}
+
 		if writeErr != nil {
 			return fmt.Errorf("create stripe fee draft: %w", writeErr)
 		}
@@ -232,6 +271,10 @@ func writeStripeFees(
 		} else {
 			summary.Drafted++
 		}
+	}
+
+	if summary.Review > 0 {
+		return errStripeReview
 	}
 
 	return nil

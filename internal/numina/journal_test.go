@@ -47,7 +47,7 @@ func TestCanceledStripeFeeIsNotRecreatedAfterTheRequestExpires(t *testing.T) {
 
 	client := numina.New(server.URL, "fixture-only", server.Client())
 
-	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee())
+	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee(), allowFixtureDraft)
 	if !existing || err != nil || posts.Load() != 0 {
 		t.Fatalf(
 			"canceled fee replay posted %d drafts, existing=%v, error=%v",
@@ -98,7 +98,11 @@ func TestStripeFeeMatchesPreviouslyRecordedAccounting(t *testing.T) {
 
 			client := numina.New(server.URL, "fixture-only", server.Client())
 
-			existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee())
+			existing, err := client.CreateStripeFeeDraft(
+				t.Context(),
+				journalFee(),
+				allowFixtureDraft,
+			)
 			if existing != trial.existing || (err == nil) != trial.existing {
 				t.Errorf("existing=%v, error=%v", existing, err)
 			}
@@ -178,7 +182,7 @@ func TestStripeFeeLookupAfterAConcurrentConflict(t *testing.T) {
 
 	for range 2 {
 		go func() {
-			existing, err := client.CreateStripeFeeDraft(ctx, journalFee())
+			existing, err := client.CreateStripeFeeDraft(ctx, journalFee(), allowFixtureDraft)
 			outcomes <- outcome{existing: existing, err: err}
 		}()
 	}
@@ -213,7 +217,7 @@ func TestStripeFeeRefusesChangedIdempotencyRequest(t *testing.T) {
 
 	client := numina.New(server.URL, "fixture-only", server.Client())
 
-	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee())
+	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee(), allowFixtureDraft)
 	if existing || err == nil || !strings.Contains(err.Error(), "review it in Numina") ||
 		reads.Load() != 1 {
 		t.Fatalf(
@@ -273,7 +277,7 @@ func TestStripeDraftRetriesIdenticalRateLimitedRequest(t *testing.T) {
 		return nil
 	})
 
-	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee())
+	existing, err := client.CreateStripeFeeDraft(t.Context(), journalFee(), allowFixtureDraft)
 	if err != nil || existing || attempts.Load() != 2 || len(waits) != 1 ||
 		waits[0] != 2*time.Second {
 		t.Fatalf("existing=%v error=%v attempts=%d waits=%v", existing, err, attempts.Load(), waits)
@@ -313,4 +317,8 @@ func journalFee() numina.StripeFeeDraft {
 		BalanceAccount: 5810,
 		FeeAccount:     3330,
 	}
+}
+
+func allowFixtureDraft(string, bool) error {
+	return nil
 }

@@ -105,10 +105,16 @@ func (c *Client) CheckDraftAccess(ctx context.Context, company string) error {
 
 // CreateStripeFeeDraft submits one balanced draft. existing is true when Numina
 // already holds the same external reference, including a draft later canceled.
+// reserve must record the reference durably before any new draft may be sent.
 func (c *Client) CreateStripeFeeDraft(
 	ctx context.Context,
 	fee StripeFeeDraft,
+	reserve func(string, bool) error,
 ) (bool, error) {
+	if reserve == nil {
+		return false, errDraft
+	}
+
 	payload, err := fee.payload()
 	if err != nil {
 		return false, err
@@ -117,6 +123,11 @@ func (c *Client) CreateStripeFeeDraft(
 	// Numina can reuse the reference of a canceled entry. Avoid recreating
 	// it even after the request idempotency key expires.
 	existing, err := c.lookupStripeFeeDraft(ctx, payload)
+	if err != nil {
+		return false, err
+	}
+
+	err = reserve(payload.Reference, existing)
 	if err != nil || existing {
 		return existing, err
 	}

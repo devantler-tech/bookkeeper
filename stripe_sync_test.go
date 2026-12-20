@@ -43,9 +43,11 @@ func (transport stripeFeeTransport) RoundTrip(request *http.Request) (*http.Resp
 }
 
 type stripeFeeFixture struct {
-	client *http.Client
-	reads  atomic.Int32
-	writes atomic.Int32
+	client      *http.Client
+	reads       atomic.Int32
+	writes      atomic.Int32
+	deleted     atomic.Bool
+	unconfirmed atomic.Bool
 }
 
 func newStripeFeeFixture(t *testing.T) *stripeFeeFixture {
@@ -68,7 +70,7 @@ func newStripeFeeFixture(t *testing.T) *stripeFeeFixture {
 			}
 
 			entry := ""
-			if fixture.writes.Load() != 0 {
+			if fixture.writes.Load() != 0 && !fixture.deleted.Load() {
 				entry = fixtureEntry
 			}
 
@@ -144,7 +146,10 @@ func (fixture *stripeFeeFixture) createDraft(t *testing.T) http.HandlerFunc {
 		}
 
 		response.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(response, fixtureEntry)
+
+		if !fixture.unconfirmed.Load() {
+			_, _ = io.WriteString(response, fixtureEntry)
+		}
 	}
 }
 
@@ -175,6 +180,48 @@ func TestStripeFeeSyncDryRunAndReplay(t *testing.T) {
 
 	if fixture.writes.Load() != 1 {
 		t.Fatal("replaying a recorded fee created a second draft")
+	}
+}
+
+func TestStripeFeeSyncDoesNotRecreateDeletedDraft(t *testing.T) {
+	t.Parallel()
+
+	fixture := newStripeFeeFixture(t)
+	args := append(feeReadArgs(t), feeWriteArgs(t, fixtureCompany)...)
+	assertFeeRun(t, fixture.client, args, 0, `"drafted":1`)
+	fixture.deleted.Store(true)
+	assertFeeRun(t, fixture.client, args, 1, `"review":1`)
+
+	if fixture.writes.Load() != 1 {
+		t.Fatal("a deleted draft was sent again")
+	}
+}
+
+func TestStripeFeeSyncConfirmsInterruptedSubmissionWithoutAnotherWrite(t *testing.T) {
+	t.Parallel()
+
+	fixture := newStripeFeeFixture(t)
+	args := append(feeReadArgs(t), feeWriteArgs(t, fixtureCompany)...)
+
+	fixture.unconfirmed.Store(true)
+	assertFeeRun(t, fixture.client, args, 1, "could not confirm")
+	assertFeeRun(t, fixture.client, args, 0, `"existing":1`)
+
+	if fixture.writes.Load() != 1 {
+		t.Fatal("an interrupted confirmation led to another draft")
+	}
+}
+
+func TestStripeFeeSyncRefusesAnUnprovisionedRegister(t *testing.T) {
+	t.Parallel()
+
+	fixture := newStripeFeeFixture(t)
+	args := append(feeReadArgs(t), feeWriteArgs(t, fixtureCompany)...)
+	args = append(args, "--fee-register-dir", t.TempDir())
+	assertFeeRun(t, fixture.client, args, 1, "stripe fee register unavailable")
+
+	if fixture.writes.Load() != 0 {
+		t.Fatal("a draft was sent with an unprovisioned register")
 	}
 }
 
@@ -281,8 +328,12 @@ func feeReadArgs(t *testing.T) []string {
 func feeWriteArgs(t *testing.T, company string) []string {
 	t.Helper()
 
+	register := feeRegisterFixtureDir(t, company)
+
 	return []string{
 		"--write-drafts",
+		"--fee-register-dir",
+		register,
 		"--numina-token-file",
 		feeSecretFile(t, "numina", "fixture-access-token"),
 		"--numina-company-id",
