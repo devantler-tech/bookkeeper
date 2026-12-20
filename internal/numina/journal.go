@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -17,7 +18,10 @@ var (
 	errDraftAccess = errors.New(
 		"numina requires journal read and draft write access only, for the configured company",
 	)
-	errDraft = errors.New("numina could not confirm the stripe fee draft")
+	errDraft         = errors.New("numina could not confirm the stripe fee draft")
+	errDraftConflict = errors.New(
+		"numina stripe fee draft conflicts with the original entry; review it in Numina",
+	)
 )
 
 const orePerKrone = 100
@@ -47,9 +51,22 @@ type draftPayload struct {
 
 //nolint:tagliatelle // The field names are defined by Numina's API.
 type entryConfirmation struct {
-	ID        string `json:"id"`
-	Reference string `json:"external_reference"`
-	Status    string `json:"status"`
+	ID        string        `json:"id"`
+	Reference string        `json:"external_reference"`
+	Date      string        `json:"date"`
+	Status    string        `json:"status"`
+	State     string        `json:"state"`
+	InvoiceID *string       `json:"invoice_id"`
+	Lines     []journalLine `json:"lines"`
+}
+
+//nolint:tagliatelle // The field names are defined by Numina's API.
+type journalLine struct {
+	Account   int         `json:"account_number"`
+	Currency  string      `json:"currency_code"`
+	VATCode   *string     `json:"vat_code"`
+	Amount    json.Number `json:"amount"`
+	AmountDKK json.Number `json:"amount_dkk"`
 }
 
 type journalAnswer struct {
@@ -97,6 +114,13 @@ func (c *Client) CreateStripeFeeDraft(
 		return false, err
 	}
 
+	// Numina can reuse the reference of a canceled entry. Avoid recreating
+	// it even after the request idempotency key expires.
+	existing, err := c.lookupStripeFeeDraft(ctx, payload)
+	if err != nil || existing {
+		return existing, err
+	}
+
 	request, err := json.Marshal(payload)
 	if err != nil {
 		return false, errDraft
@@ -113,34 +137,91 @@ func (c *Client) CreateStripeFeeDraft(
 		return false, err
 	}
 
+	return c.stripeFeeDraftResult(ctx, answer, payload)
+}
+
+func (c *Client) stripeFeeDraftResult(
+	ctx context.Context,
+	answer journalAnswer,
+	payload draftPayload,
+) (bool, error) {
 	switch answer.status {
 	case http.StatusCreated:
-		return confirmedDraft(answer, payload.Reference)
+		return confirmedDraft(answer, payload)
 	case http.StatusConflict:
-		return c.confirmExisting(ctx, payload.Reference)
+		return c.confirmExisting(ctx, payload)
 	case http.StatusUnprocessableEntity:
 		var refusal struct {
 			Code string `json:"error"`
 		}
 
-		err = json.Unmarshal(answer.body, &refusal)
+		err := json.Unmarshal(answer.body, &refusal)
 		if err == nil && refusal.Code == "idempotency_key_reused" {
-			return c.confirmExisting(ctx, payload.Reference)
+			return false, errDraftConflict
 		}
 	}
 
 	return false, fmt.Errorf("%w: HTTP %d", errDraft, answer.status)
 }
 
-func confirmedDraft(answer journalAnswer, reference string) (bool, error) {
+func confirmedDraft(answer journalAnswer, payload draftPayload) (bool, error) {
 	var entry entryConfirmation
 
-	if json.Unmarshal(answer.body, &entry) != nil || entry.ID == "" ||
-		entry.Reference != reference || entry.Status != "open" {
+	if json.Unmarshal(answer.body, &entry) != nil || entry.State != "draft" ||
+		entry.Status != "open" || !entry.matchesStripeFee(payload) {
 		return false, errDraft
 	}
 
 	return answer.replayed, nil
+}
+
+func (entry entryConfirmation) matchesStripeFee(payload draftPayload) bool {
+	if entry.ID == "" || entry.Reference != payload.Reference || entry.Date != payload.Date ||
+		entry.InvoiceID != nil || entry.Lines == nil {
+		return false
+	}
+
+	switch entry.State {
+	case "canceled":
+		return len(entry.Lines) == 0
+	case "draft", "booked":
+		return entry.matchesFeeLines(payload.Lines)
+	default:
+		return false
+	}
+}
+
+func (entry entryConfirmation) matchesFeeLines(expectedLines []draftLine) bool {
+	if len(entry.Lines) != len(expectedLines) {
+		return false
+	}
+
+	for _, expected := range expectedLines {
+		amount := normalizeJournalAmount(expected.Amount)
+
+		if !slices.ContainsFunc(entry.Lines, func(line journalLine) bool {
+			return line.Account == expected.Account && line.Currency == "DKK" &&
+				line.VATCode == nil &&
+				normalizeJournalAmount(line.Amount) == amount &&
+				normalizeJournalAmount(line.AmountDKK) == amount
+		}) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// Normalize trailing decimal zeroes without rounding amounts.
+func normalizeJournalAmount(amount json.Number) string {
+	whole, fraction, _ := strings.Cut(amount.String(), ".")
+
+	fraction = strings.TrimRight(fraction, "0")
+	if fraction == "" {
+		return whole
+	}
+
+	return whole + "." + fraction
 }
 
 func (fee StripeFeeDraft) payload() (draftPayload, error) {
@@ -163,8 +244,21 @@ func (fee StripeFeeDraft) payload() (draftPayload, error) {
 	}, nil
 }
 
-func (c *Client) confirmExisting(ctx context.Context, ref string) (bool, error) {
-	query := url.Values{"external_reference": {ref}, "limit": {"2"}}
+func (c *Client) confirmExisting(ctx context.Context, payload draftPayload) (bool, error) {
+	existing, err := c.lookupStripeFeeDraft(ctx, payload)
+	if err != nil {
+		return false, err
+	}
+
+	if !existing {
+		return false, errDraft
+	}
+
+	return true, nil
+}
+
+func (c *Client) lookupStripeFeeDraft(ctx context.Context, payload draftPayload) (bool, error) {
+	query := url.Values{"external_reference": {payload.Reference}, "limit": {"2"}}
 
 	answer, err := c.journalRequest(
 		ctx,
@@ -183,12 +277,20 @@ func (c *Client) confirmExisting(ctx context.Context, ref string) (bool, error) 
 	}
 
 	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &page) != nil ||
-		page.HasMore == nil || *page.HasMore || len(page.Entries) != 1 {
+		page.HasMore == nil || page.Entries == nil {
 		return false, errDraft
 	}
 
-	if page.Entries[0].ID == "" || page.Entries[0].Reference != ref {
-		return false, errDraft
+	if *page.HasMore || len(page.Entries) > 1 {
+		return false, errDraftConflict
+	}
+
+	if len(page.Entries) == 0 {
+		return false, nil
+	}
+
+	if !page.Entries[0].matchesStripeFee(payload) {
+		return false, errDraftConflict
 	}
 
 	return true, nil

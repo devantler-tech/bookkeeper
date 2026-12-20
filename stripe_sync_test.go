@@ -20,6 +20,10 @@ import (
 const (
 	fixtureCompany = "00000000-0000-4000-8000-000000000025"
 	fixtureRef     = "bookkeeper:stripe-fee:txn_fixture_1"
+	fixtureEntry   = `{"id":"fixture-entry","external_reference":"` + fixtureRef + `",
+		"date":"2026-02-02","status":"open","state":"draft",
+		"lines":[{"account_number":3330,"amount":3.59,"amount_dkk":3.59,"currency_code":"DKK","vat_code":null},
+		         {"account_number":6600,"amount":-3.59,"amount_dkk":-3.59,"currency_code":"DKK","vat_code":null}]}`
 )
 
 type stripeFeeTransport struct {
@@ -63,11 +67,12 @@ func newStripeFeeFixture(t *testing.T) *stripeFeeFixture {
 				t.Error("replay did not look up the original draft")
 			}
 
-			_, _ = io.WriteString(
-				response,
-				`{"has_more":false,"journal_entries":[{"id":"fixture-entry","external_reference":"`+
-					fixtureRef+`"}]}`,
-			)
+			entry := ""
+			if fixture.writes.Load() != 0 {
+				entry = fixtureEntry
+			}
+
+			_, _ = io.WriteString(response, `{"has_more":false,"journal_entries":[`+entry+`]}`)
 		},
 	)
 
@@ -131,22 +136,15 @@ func (fixture *stripeFeeFixture) createDraft(t *testing.T) http.HandlerFunc {
 	return func(response http.ResponseWriter, request *http.Request) {
 		checkFeeDraft(t, request)
 
-		attempt := fixture.writes.Add(1)
-		if attempt > 2 {
+		if fixture.writes.Add(1) > 1 {
+			t.Error("the importer sent a second draft")
 			response.WriteHeader(http.StatusConflict)
 
 			return
 		}
 
-		if attempt == 2 {
-			response.Header().Set("Idempotent-Replayed", "true")
-		}
-
 		response.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(
-			response,
-			`{"id":"fixture-entry","status":"open","external_reference":"`+fixtureRef+`"}`,
-		)
+		_, _ = io.WriteString(response, fixtureEntry)
 	}
 }
 
@@ -175,8 +173,8 @@ func TestStripeFeeSyncDryRunAndReplay(t *testing.T) {
 	assertFeeRun(t, fixture.client, args, 0, `"existing":1`)
 	assertFeeRun(t, fixture.client, args, 0, `"existing":1`)
 
-	if fixture.writes.Load() != 3 {
-		t.Fatal("the test did not exercise both replay responses")
+	if fixture.writes.Load() != 1 {
+		t.Fatal("replaying a recorded fee created a second draft")
 	}
 }
 

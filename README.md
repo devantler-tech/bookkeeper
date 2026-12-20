@@ -97,8 +97,11 @@ must keep the OAuth token file current. Use the sandbox company ID for sandbox S
 data. `--live` explicitly selects live Stripe and requires a live restricted key.
 
 Each draft debits expenses and credits Stripe clearing for the fee recorded on a
-settled DKK charge. Stable references make overlapping runs and retries safe. Booked
-and canceled entries keep their references. Review drafts in Numina before booking.
+settled DKK charge. Bookkeeper looks up the fee’s reference before sending a draft.
+Existing drafts and booked entries must match the expected date, accounts and DKK amounts.
+Canceled entries still in Numina are left alone. Deleted unbooked drafts disappear from
+Numina’s lookup, so scheduled writes also need a durable import record. Review drafts in
+Numina before booking.
 Payouts, sales, refunds, mixed fees and foreign-currency activity are counted as deferred.
 When importing sales later, account for fees already drafted by this command.
 
