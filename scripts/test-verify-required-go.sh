@@ -99,6 +99,19 @@ RULES
       base_commit: {sha: $source, commit: {verification: {verified: ($case != "unsigned-source")}}}
     }'
     ;;
+  'repos/devantler-tech/.github/rules/branches/main?per_page=100')
+    jq -cn --arg scenario "$FIXTURE_CASE" '
+      [{type: "non_fast_forward"}, {type: "pull_request"},
+       {type: "required_status_checks", parameters: {
+         strict_required_status_checks_policy: true,
+         required_status_checks: [{context: "CI - Required Checks"}]
+       }}]
+      | map(. + {ruleset_source_type: "Organization", ruleset_source: "devantler-tech"})
+      | if $scenario == "unprotected-source" then map(select(.type != "pull_request"))
+        elif $scenario == "unchecked-source" then map(select(.type != "required_status_checks"))
+        else . end
+    '
+    ;;
   *) printf 'Unexpected API route %s\n' "$1" >&2; exit 64 ;;
 esac
 GH
@@ -134,5 +147,7 @@ check ambiguous 1 'required Go run discovery was incomplete or ambiguous'
 check incomplete 1 'required Go run discovery was incomplete or ambiguous'
 check missing-rule 1 'the branch does not require the expected organization workflow and current CI'
 check wrong-source 1 'native source evidence did not match'
-check unsigned-source 1 'the workflow source is not signed on protected main'
+check unsigned-source 1 'the workflow source is not a signed ancestor of catalogue main'
+check unprotected-source 1 'the workflow source branch is missing its required protection'
+check unchecked-source 1 'the workflow source branch is missing its required protection'
 check superseded 1 'the PR revision or target changed'

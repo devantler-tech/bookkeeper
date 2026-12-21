@@ -80,7 +80,7 @@ find_run() {
 }
 
 verify_source() {
-	local run="$1" node observed source ancestry
+	local run="$1" node observed source ancestry rules
 	node="$(jq -er '
     def positive_integer: type == "number" and . > 0 and floor == .;
     select(all(.id, .workflow_id, .check_suite_id, .run_attempt; positive_integer))
@@ -114,7 +114,18 @@ verify_source() {
     (.status == "ahead" or .status == "identical")
     and .base_commit.sha == $source and .merge_base_commit.sha == $source
     and .base_commit.commit.verification.verified == true
-  ' <<<"$ancestry" >/dev/null || fail 'the workflow source is not signed on protected main'
+  ' <<<"$ancestry" >/dev/null || fail 'the workflow source is not a signed ancestor of catalogue main'
+
+	rules="$(read_github "repos/$catalogue/rules/branches/main?per_page=100")" ||
+		fail 'could not read the effective workflow source rules'
+	jq -e '
+    select(type == "array" and length < 100)
+    | [.[] | select(.ruleset_source_type == "Organization" and .ruleset_source == "devantler-tech")]
+    | any(.[]; .type == "pull_request") and any(.[]; .type == "non_fast_forward")
+      and any(.[]; .type == "required_status_checks"
+        and .parameters.strict_required_status_checks_policy == true
+        and any(.parameters.required_status_checks[]; .context == "CI - Required Checks"))
+  ' <<<"$rules" >/dev/null || fail 'the workflow source branch is missing its required protection'
 }
 
 verify_subject_and_policy
