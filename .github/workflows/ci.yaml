@@ -54,8 +54,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/verify-required-go.sh
+          sparse-checkout: |
+            scripts/verify-required-go.sh
+            scripts/test-verify-required-go.sh
           sparse-checkout-cone-mode: false
+      - name: Test the native Go verifier
+        if: env.USE_NATIVE_GO == 'true'
+        run: scripts/test-verify-required-go.sh
       - name: Require the successful native Go workflow
         if: env.USE_NATIVE_GO == 'true'
         shell: bash
