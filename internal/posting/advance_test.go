@@ -10,6 +10,8 @@ import (
 	"github.com/devantler-tech/bookkeeper/internal/posting"
 )
 
+const oneOre = "0.01"
+
 var errLostResponse = errors.New("synthetic transport failure")
 
 func TestAdvanceAttachesBeforeTheDraftIsReadyToBook(t *testing.T) {
@@ -168,27 +170,50 @@ func TestAdvanceConfirmsForeignBookingWithBalancedVATEntries(t *testing.T) {
 func TestAdvanceRejectsForeignBookingWithWrongVATEntries(t *testing.T) {
 	t.Parallel()
 
-	const oneOreDebit, oneOreCredit = "0.01", "-0.01"
-
 	checkMismatchedBookingReadbacks(t, reverseChargeCandidate, []bookedReadbackCase{
 		{"offsetting VAT at the wrong rate", func(current *posting.Candidate) {
 			addReverseChargeVATSplit(current)
-			current.Entry.Lines[2].Amount, current.Entry.Lines[2].AmountDKK = oneOreDebit, oneOreDebit
-			current.Entry.Lines[3].Amount, current.Entry.Lines[3].AmountDKK = oneOreCredit, oneOreCredit
+			current.Entry.Lines[2].Amount, current.Entry.Lines[2].AmountDKK = oneOre, "0.06"
+			current.Entry.Lines[3].Amount, current.Entry.Lines[3].AmountDKK = "-0.01", "-0.06"
 		}},
 	})
 }
 
+func TestAdvanceRejectsForeignBookedExpenseWithWrongConversion(t *testing.T) {
+	t.Parallel()
+
+	checkMismatchedBookingReadbacks(t, foreignCandidate, []bookedReadbackCase{
+		{"reported conversion disagrees with the rate", func(current *posting.Candidate) {
+			current.Entry.Lines[0].AmountDKK = grossDKK
+			current.Entry.Lines[0].Rate = "7"
+		}},
+	})
+}
+
+func TestAdvanceConfirmsRoundedForeignBookedExpense(t *testing.T) {
+	t.Parallel()
+
+	checkSuccessfulBooking(t, foreignCandidate(), func(current *posting.Candidate) {
+		current.Entry.Lines[0].AmountDKK = grossDKK
+	})
+}
+
 func reverseChargeCandidate() posting.Candidate {
-	foreign := candidate()
+	foreign := foreignCandidate()
 	foreign.Policy.ExpenseVAT = "R25"
 	foreign.VAT = numina.VATCode{Code: "R25", Type: "reverse_charge_sales", Rate: "25"}
+	foreign.Entry.Lines[0].VATCode = new(foreign.Policy.ExpenseVAT)
+
+	return foreign
+}
+
+func foreignCandidate() posting.Candidate {
+	foreign := untaxedCandidate()
 	foreign.Voucher.Currency = usd
 	foreign.Voucher.AmountMinor = 2000
 	foreign.Entry.Lines[0].Amount = "20.00"
 	foreign.Entry.Lines[0].Currency = usd
-	foreign.Entry.Lines[0].Rate = "6.172"
-	foreign.Entry.Lines[0].VATCode = new(foreign.Policy.ExpenseVAT)
+	foreign.Entry.Lines[0].Rate = "6.1718"
 
 	return foreign
 }
@@ -196,14 +221,15 @@ func reverseChargeCandidate() posting.Candidate {
 func addReverseChargeVATSplit(current *posting.Candidate) {
 	current.Entry.Lines[0].AmountDKK = grossDKK
 	code := new(current.Policy.ExpenseVAT)
+	rate := current.Entry.Lines[0].Rate
 	current.Entry.Lines = append(current.Entry.Lines,
 		numina.JournalLine{
 			AccountID: "test-vat-input", AccountNumber: 6900,
-			Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: code,
+			Amount: "5.00", AmountDKK: "30.86", Currency: usd, Rate: rate, VATCode: code,
 		},
 		numina.JournalLine{
 			AccountID: "test-vat-output", AccountNumber: 6901,
-			Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: code,
+			Amount: "-5.00", AmountDKK: "-30.86", Currency: usd, Rate: rate, VATCode: code,
 		},
 	)
 }
@@ -274,11 +300,9 @@ func TestAdvanceRequiresEvidenceOfBookedVAT(t *testing.T) {
 		}},
 		{"configured VAT only on the unsplit expense", func(*posting.Candidate) {}},
 		{"balanced domestic VAT below the configured rate", func(c *posting.Candidate) {
-			const postedTax = "0.01"
-
 			addDomesticVATSplit(c)
 			c.Entry.Lines[0].Amount, c.Entry.Lines[0].AmountDKK = "123.43", "123.43"
-			c.Entry.Lines[2].Amount, c.Entry.Lines[2].AmountDKK = postedTax, postedTax
+			c.Entry.Lines[2].Amount, c.Entry.Lines[2].AmountDKK = oneOre, oneOre
 		}},
 		{"another VAT code on the tax line", func(c *posting.Candidate) {
 			addDomesticVATSplit(c)

@@ -185,18 +185,9 @@ func bookedLineDKK(line numina.JournalLine) (int64, bool) {
 		return 0, false
 	}
 
-	if line.Currency == localCurrency {
-		return dkk, dkk == original && localRate(line.Rate)
-	}
+	converted, rateOK := convertedAmount(original, line.Rate, line.Currency)
 
-	return dkk, validBookedForeignAmount(line, original, dkk)
-}
-
-func validBookedForeignAmount(line numina.JournalLine, original, dkk int64) bool {
-	rate, rateOK := decimal(line.Rate)
-	signOK := dkk == 0 || (original != 0 && (dkk > 0) == (original > 0))
-
-	return knownVoucherCurrency(line.Currency) && rateOK && rate.Sign() > 0 && signOK
+	return dkk, knownVoucherCurrency(line.Currency) && rateOK && dkk == converted
 }
 
 func bookedExpenseMatches(line numina.JournalLine, voucher Voucher) bool {

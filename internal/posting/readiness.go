@@ -332,15 +332,19 @@ func convertedAmount(minor int64, number json.Number, currency string) (int64, b
 		return 0, false
 	}
 
-	// Sum in minor units, then round the positive expense to the nearest minor unit.
 	converted := rate.Mul(rate, new(big.Rat).SetInt64(minor))
-	rounded, fits := roundedMinorUnits(converted)
 
-	return rounded, fits && rounded > 0
+	return roundedMinorUnits(converted)
 }
 
+// Round to the nearest minor unit, with half units rounded away from zero.
 func roundedMinorUnits(amount *big.Rat) (int64, bool) {
-	shifted := new(big.Rat).Add(amount, big.NewRat(1, halfDenominator))
+	half := big.NewRat(1, halfDenominator)
+	if amount.Sign() < 0 {
+		half.Neg(half)
+	}
+
+	shifted := new(big.Rat).Add(amount, half)
 	rounded := new(big.Int).Quo(shifted.Num(), shifted.Denom())
 
 	return rounded.Int64(), rounded.IsInt64()
