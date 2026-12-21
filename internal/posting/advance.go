@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/devantler-tech/bookkeeper/internal/numina"
 )
@@ -135,7 +136,7 @@ func bookedPaymentLines(current Candidate) (numina.JournalLine, numina.JournalLi
 	valid := expenseOK && creditOK && amountOK && expense.AccountID != credit.AccountID &&
 		lineMatches(credit, bankAmount, localCurrency, "") &&
 		bookedExpenseMatches(expense, current.Voucher) &&
-		bookedVATMatches(current, expense, credit) && balancedBookedLines(lines)
+		bookedVATMatches(current, expense, credit, -bankAmount) && balancedBookedLines(lines)
 
 	return expense, credit, valid
 }
@@ -206,14 +207,14 @@ func bookedExpenseMatches(line numina.JournalLine, voucher Voucher) bool {
 		amount <= voucher.AmountMinor
 }
 
-func bookedVATMatches(current Candidate, expense, credit numina.JournalLine) bool {
+func bookedVATMatches(current Candidate, expense, credit numina.JournalLine, grossDKK int64) bool {
 	code := current.Policy.ExpenseVAT
 	if code == "" {
 		return unsplitBookedExpenseMatches(current, expense)
 	}
 
-	rate, ok := decimal(current.VATRate)
-	if !ok || rate.Sign() < 0 {
+	rate, rateOK := decimal(current.VAT.Rate)
+	if current.VAT.Code != code || !rateOK || rate.Sign() < 0 {
 		return false
 	}
 
@@ -221,8 +222,16 @@ func bookedVATMatches(current Candidate, expense, credit numina.JournalLine) boo
 		return unsplitBookedExpenseMatches(current, expense)
 	}
 
-	return (vatMatches(expense, "") || vatMatches(expense, code)) &&
-		bookedVATSplitsMatch(current.Entry.Lines, expense.AccountID, credit.AccountNumber, code)
+	amounts, amountsOK := expectedVATAmounts(current, expense, rate, grossDKK)
+	if !amountsOK || (!vatMatches(expense, "") && !vatMatches(expense, code)) {
+		return false
+	}
+
+	if len(amounts) == 0 {
+		return unsplitBookedExpenseMatches(current, expense)
+	}
+
+	return bookedVATSplitsMatch(current, expense.AccountID, credit.AccountNumber, amounts)
 }
 
 func unsplitBookedExpenseMatches(current Candidate, expense numina.JournalLine) bool {
@@ -232,28 +241,73 @@ func unsplitBookedExpenseMatches(current Candidate, expense numina.JournalLine) 
 		amount == current.Voucher.AmountMinor && vatMatches(expense, current.Policy.ExpenseVAT)
 }
 
+func expectedVATAmounts(
+	current Candidate, expense numina.JournalLine, rate *big.Rat, grossDKK int64,
+) ([]int64, bool) {
+	const percentScale = 100
+
+	gross, valid := convertedAmount(current.Voucher.AmountMinor, expense.Rate, expense.Currency)
+	if !valid || gross != grossDKK || !bookedVATBaseMatches(current, expense) {
+		return nil, false
+	}
+
+	reverseCharge := current.VAT.Type == "reverse_charge_sales"
+
+	// Numina splits domestic VAT from the gross purchase. Reverse charge uses the net amount.
+	denominator := big.NewRat(percentScale, 1)
+	if !reverseCharge {
+		denominator.Add(denominator, rate)
+	}
+
+	tax := new(big.Rat).Mul(big.NewRat(grossDKK, 1), rate)
+
+	rounded, fits := roundedMinorUnits(tax.Quo(tax, denominator))
+	if !fits || rounded == 0 {
+		return nil, fits
+	}
+
+	if reverseCharge {
+		return []int64{rounded, -rounded}, true
+	}
+
+	return []int64{rounded}, true
+}
+
+func bookedVATBaseMatches(current Candidate, expense numina.JournalLine) bool {
+	switch current.VAT.Type {
+	case "purchase_tax":
+		return expense.Currency == localCurrency
+	case "reverse_charge_sales":
+		amount, ok := minorUnits(expense.Amount)
+
+		return ok && amount == current.Voucher.AmountMinor
+	default:
+		return false
+	}
+}
+
 func bookedVATSplitsMatch(
-	lines []numina.JournalLine,
+	current Candidate,
 	expenseID string,
 	bankNumber int,
-	code string,
+	expected []int64,
 ) bool {
-	found := false
-
-	for _, line := range lines {
+	for _, line := range current.Entry.Lines {
 		if line.AccountID == expenseID || line.AccountNumber == bankNumber {
 			continue
 		}
 
 		dkk, ok := minorUnits(line.AmountDKK)
-		if !ok || dkk == 0 || !vatMatches(line, code) {
+		index := slices.Index(expected, dkk)
+
+		if !ok || index < 0 || !vatMatches(line, current.Policy.ExpenseVAT) {
 			return false
 		}
 
-		found = true
+		expected = slices.Delete(expected, index, index+1)
 	}
 
-	return found
+	return len(expected) == 0
 }
 
 func sameRecords(before, after Candidate) bool {

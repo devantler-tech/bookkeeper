@@ -78,7 +78,7 @@ type Candidate struct {
 	Entry       numina.JournalEntry
 	Attachment  numina.Attachment
 	Years       []numina.AccountingYear
-	VATRate     json.Number
+	VAT         numina.VATCode
 }
 
 // NextAction links a voucher when the draft's transaction is confirmed. Booking also requires
@@ -334,10 +334,16 @@ func convertedAmount(minor int64, number json.Number, currency string) (int64, b
 
 	// Sum in minor units, then round the positive expense to the nearest minor unit.
 	converted := rate.Mul(rate, new(big.Rat).SetInt64(minor))
-	converted.Add(converted, big.NewRat(1, halfDenominator))
-	rounded := new(big.Int).Quo(converted.Num(), converted.Denom())
+	rounded, fits := roundedMinorUnits(converted)
 
-	return rounded.Int64(), rounded.IsInt64() && rounded.Sign() > 0
+	return rounded, fits && rounded > 0
+}
+
+func roundedMinorUnits(amount *big.Rat) (int64, bool) {
+	shifted := new(big.Rat).Add(amount, big.NewRat(1, halfDenominator))
+	rounded := new(big.Int).Quo(shifted.Num(), shifted.Denom())
+
+	return rounded.Int64(), rounded.IsInt64()
 }
 
 func minorUnits(number json.Number) (int64, bool) {

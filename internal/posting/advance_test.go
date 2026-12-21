@@ -139,17 +139,50 @@ func TestAdvanceConfirmsBookingWithZeroRateVATCode(t *testing.T) {
 
 	zeroRate := candidate()
 	zeroRate.Policy.ExpenseVAT = "Z0"
-	zeroRate.VATRate = "0"
+	zeroRate.VAT = numina.VATCode{Code: "Z0", Type: "purchase_tax", Rate: "0"}
 	zeroRate.Entry.Lines[0].VATCode = new(zeroRate.Policy.ExpenseVAT)
 
 	checkSuccessfulBooking(t, zeroRate, nil)
 }
 
+func TestAdvanceConfirmsDomesticVATThatRoundsToZero(t *testing.T) {
+	t.Parallel()
+
+	const tinyDebit, tinyCredit = "0.02", "-0.02"
+
+	tiny := candidate()
+	tiny.Voucher.AmountMinor = 2
+	tiny.Entry.Lines[0].Amount, tiny.Entry.Lines[0].AmountDKK = tinyDebit, tinyDebit
+	tiny.Entry.Lines[1].Amount, tiny.Entry.Lines[1].AmountDKK = tinyCredit, tinyCredit
+	tiny.Bank.Amount = tinyCredit
+
+	checkSuccessfulBooking(t, tiny, nil)
+}
+
 func TestAdvanceConfirmsForeignBookingWithBalancedVATEntries(t *testing.T) {
 	t.Parallel()
 
+	checkSuccessfulBooking(t, reverseChargeCandidate(), addReverseChargeVATSplit)
+}
+
+func TestAdvanceRejectsForeignBookingWithWrongVATEntries(t *testing.T) {
+	t.Parallel()
+
+	const oneOreDebit, oneOreCredit = "0.01", "-0.01"
+
+	checkMismatchedBookingReadbacks(t, reverseChargeCandidate, []bookedReadbackCase{
+		{"offsetting VAT at the wrong rate", func(current *posting.Candidate) {
+			addReverseChargeVATSplit(current)
+			current.Entry.Lines[2].Amount, current.Entry.Lines[2].AmountDKK = oneOreDebit, oneOreDebit
+			current.Entry.Lines[3].Amount, current.Entry.Lines[3].AmountDKK = oneOreCredit, oneOreCredit
+		}},
+	})
+}
+
+func reverseChargeCandidate() posting.Candidate {
 	foreign := candidate()
 	foreign.Policy.ExpenseVAT = "R25"
+	foreign.VAT = numina.VATCode{Code: "R25", Type: "reverse_charge_sales", Rate: "25"}
 	foreign.Voucher.Currency = usd
 	foreign.Voucher.AmountMinor = 2000
 	foreign.Entry.Lines[0].Amount = "20.00"
@@ -157,20 +190,22 @@ func TestAdvanceConfirmsForeignBookingWithBalancedVATEntries(t *testing.T) {
 	foreign.Entry.Lines[0].Rate = "6.172"
 	foreign.Entry.Lines[0].VATCode = new(foreign.Policy.ExpenseVAT)
 
-	checkSuccessfulBooking(t, foreign, func(current *posting.Candidate) {
-		current.Entry.Lines[0].AmountDKK = grossDKK
-		code := new(current.Policy.ExpenseVAT)
-		current.Entry.Lines = append(current.Entry.Lines,
-			numina.JournalLine{
-				AccountID: "test-vat-input", AccountNumber: 6900,
-				Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: code,
-			},
-			numina.JournalLine{
-				AccountID: "test-vat-output", AccountNumber: 6901,
-				Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: code,
-			},
-		)
-	})
+	return foreign
+}
+
+func addReverseChargeVATSplit(current *posting.Candidate) {
+	current.Entry.Lines[0].AmountDKK = grossDKK
+	code := new(current.Policy.ExpenseVAT)
+	current.Entry.Lines = append(current.Entry.Lines,
+		numina.JournalLine{
+			AccountID: "test-vat-input", AccountNumber: 6900,
+			Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: code,
+		},
+		numina.JournalLine{
+			AccountID: "test-vat-output", AccountNumber: 6901,
+			Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: code,
+		},
+	)
 }
 
 func checkSuccessfulBooking(
@@ -188,10 +223,12 @@ func checkSuccessfulBooking(
 }
 
 func untaxedCandidate() posting.Candidate {
+	var noVAT numina.VATCode
+
 	current := candidate()
 	current.Policy.ExpenseVAT = ""
 	current.Entry.Lines[0].VATCode = nil
-	current.VATRate = ""
+	current.VAT = noVAT
 
 	return current
 }
@@ -236,6 +273,13 @@ func TestAdvanceRequiresEvidenceOfBookedVAT(t *testing.T) {
 			c.Entry.Lines[0].VATCode = nil
 		}},
 		{"configured VAT only on the unsplit expense", func(*posting.Candidate) {}},
+		{"balanced domestic VAT below the configured rate", func(c *posting.Candidate) {
+			const postedTax = "0.01"
+
+			addDomesticVATSplit(c)
+			c.Entry.Lines[0].Amount, c.Entry.Lines[0].AmountDKK = "123.43", "123.43"
+			c.Entry.Lines[2].Amount, c.Entry.Lines[2].AmountDKK = postedTax, postedTax
+		}},
 		{"another VAT code on the tax line", func(c *posting.Candidate) {
 			addDomesticVATSplit(c)
 			c.Entry.Lines[2].VATCode = new("other-vat")
@@ -246,7 +290,11 @@ func TestAdvanceRequiresEvidenceOfBookedVAT(t *testing.T) {
 		}},
 		{"company rate missing", func(c *posting.Candidate) {
 			addDomesticVATSplit(c)
-			c.VATRate = ""
+			c.VAT.Rate = ""
+		}},
+		{"unsupported VAT treatment", func(c *posting.Candidate) {
+			addDomesticVATSplit(c)
+			c.VAT.Type = "sales_dk"
 		}},
 		{"duplicate bank credit in a balanced ledger", func(c *posting.Candidate) {
 			addDomesticVATSplit(c)

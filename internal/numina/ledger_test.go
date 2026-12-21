@@ -186,18 +186,27 @@ func openFixtureLedger(t *testing.T, server *httptest.Server) *numina.Ledger {
 	return ledger
 }
 
-func TestLedgerReadsOneExactVATRate(t *testing.T) {
+func TestLedgerReadsOneExactVATTreatment(t *testing.T) {
 	t.Parallel()
+
+	var unavailable numina.VATCode
 
 	for _, test := range []struct {
 		name  string
 		codes string
-		want  string
+		want  numina.VATCode
 	}{
-		{"configured code", `[{"vat_code":"I25","rate":25},{"vat_code":"Z0","rate":0}]`, "25"},
-		{"another code", `[{"vat_code":"U25","rate":25}]`, ""},
-		{"missing rate", `[{"vat_code":"I25"}]`, ""},
-		{"duplicate code", `[{"vat_code":"I25","rate":25},{"vat_code":"I25","rate":0}]`, ""},
+		{
+			"configured code", `[{"vat_code":"I25","vat_type":"purchase_tax","rate":25},{"vat_code":"Z0","rate":0}]`,
+			numina.VATCode{Code: "I25", Type: "purchase_tax", Rate: "25"},
+		},
+		{"another code", `[{"vat_code":"U25","rate":25}]`, unavailable},
+		{"missing rate", `[{"vat_code":"I25","vat_type":"purchase_tax"}]`, unavailable},
+		{"missing type", `[{"vat_code":"I25","rate":25}]`, unavailable},
+		{
+			"duplicate code", `[{"vat_code":"I25","vat_type":"purchase_tax","rate":25},{"vat_code":"I25","rate":0}]`,
+			unavailable,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -221,9 +230,9 @@ func TestLedgerReadsOneExactVATRate(t *testing.T) {
 			)
 			ledger := openFixtureLedger(t, httptest.NewServer(handlers))
 
-			rate, err := ledger.VATRate(t.Context(), "I25")
-			if rate.String() != test.want || err != nil {
-				t.Fatalf("VATRate() = %q, %v; want %q", rate, err, test.want)
+			vat, err := ledger.VAT(t.Context(), "I25")
+			if vat != test.want || err != nil {
+				t.Fatalf("VAT() = %+v, %v; want %+v", vat, err, test.want)
 			}
 		})
 	}
