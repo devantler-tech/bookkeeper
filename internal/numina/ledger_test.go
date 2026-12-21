@@ -1,11 +1,14 @@
 package numina_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -20,6 +23,162 @@ const (
 	testDraftRevision = `"fixture-revision"`
 	attachedRevision  = `"fixture-revision-after-attach"`
 )
+
+func TestLedgerReadsOriginalWhenNuminaOmitsDigest(t *testing.T) {
+	t.Parallel()
+
+	const pdf = "%PDF-synthetic"
+
+	hash := sha256.Sum256([]byte(pdf))
+
+	detail := fixtureAttachmentDetail("null", 1, testAttachmentFileID, testPDFType)
+	ledger := attachmentLedger(t, detail, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = io.WriteString(w, pdf)
+	})
+
+	attachment, err := ledger.Attachment(t.Context(), testVoucherID)
+	if err != nil || attachment.ContentSHA256 != hex.EncodeToString(hash[:]) {
+		t.Fatalf("attachment did not match the original PDF: %v", err)
+	}
+}
+
+func TestLedgerDownloadsOnlyUnhashedOriginalPDF(t *testing.T) {
+	t.Parallel()
+
+	const knownDigest = "0e8d0bfa1d3d4d62a9a4112d9d4dbd3bcd8473a3b8c700ea0f894105cd399fb1"
+
+	for _, example := range []struct {
+		name       string
+		detail     string
+		wantDigest string
+	}{
+		{
+			name:       "provider digest",
+			detail:     fixtureAttachmentDetail(fmt.Sprintf("%q", knownDigest), 1, testAttachmentFileID, testPDFType),
+			wantDigest: knownDigest,
+		},
+		{
+			name: "multiple files", detail: fixtureAttachmentDetail("null", 2, testAttachmentFileID, testPDFType),
+			wantDigest: "",
+		},
+		{
+			name: "rendered page", detail: fixtureAttachmentDetail("null", 1, testAttachmentFileID, "image/png"),
+			wantDigest: "",
+		},
+		{
+			name: "invalid file identifier", detail: fixtureAttachmentDetail("null", 1, "../other", testPDFType),
+			wantDigest: "",
+		},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			t.Parallel()
+
+			ledger := attachmentLedger(t, example.detail, nil)
+
+			attachment, err := ledger.Attachment(t.Context(), testVoucherID)
+			if err != nil || attachment.ContentSHA256 != example.wantDigest {
+				t.Fatalf("attachment proof returned the wrong digest: %v", err)
+			}
+		})
+	}
+}
+
+func TestLedgerRefusesUnsafeAttachmentDownloads(t *testing.T) {
+	t.Parallel()
+
+	for _, example := range []struct {
+		name     string
+		download http.HandlerFunc
+	}{
+		{name: "unexpected content", download: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "not a receipt")
+		}},
+		{name: "redirect", download: func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/unexpected", http.StatusFound)
+		}},
+		{name: "too large", download: func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", testPDFType)
+			_, _ = io.WriteString(w, strings.Repeat("x", (10<<20)+1))
+		}},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			t.Parallel()
+
+			detail := fixtureAttachmentDetail("null", 1, testAttachmentFileID, testPDFType)
+			ledger := attachmentLedger(t, detail, example.download)
+
+			attachment, err := ledger.Attachment(t.Context(), testVoucherID)
+			if err == nil || attachment.ContentSHA256 != "" {
+				t.Fatal("attachment proof accepted an unsafe download response")
+			}
+		})
+	}
+}
+
+const (
+	testAttachmentFileID = "9f2c1d7a4b3e8f60a1c5d2e7b4f80913"
+	testPDFType          = "application/pdf"
+)
+
+func fixtureAttachmentDetail(digest string, count int, fileID, fileType string) string {
+	const detail = `{"id":%q,"status":"processed","is_empty":false,"content_sha256":%s,"file_count":%d,` +
+		`"files":[{"id":%q,"content_type":%q}],"journal_entry_ids":[]}`
+
+	return fmt.Sprintf(detail, testVoucherID, digest, count, fileID, fileType)
+}
+
+func attachmentLedger(t *testing.T, detail string, download http.HandlerFunc) *numina.Ledger {
+	t.Helper()
+
+	const entryPath = "/v1/attachments/" + testVoucherID
+
+	server := httptest.NewServer(
+		http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			authorized := request.Header.Get("Authorization") == "Bearer "+postingToken
+			if request.Method != http.MethodGet || !authorized {
+				t.Error("attachment proof attempted an unexpected request")
+				response.WriteHeader(http.StatusBadRequest)
+
+				return
+			}
+
+			switch request.URL.Path {
+			case "/v1/company":
+				_, _ = fmt.Fprintf(response, `{"id":%q,"base_currency":"DKK"}`, testCompanyID)
+			case entryPath:
+				_, _ = io.WriteString(response, detail)
+			case entryPath + "/files/" + testAttachmentFileID:
+				if download == nil {
+					t.Error("attachment proof downloaded a file that was not eligible")
+					response.WriteHeader(http.StatusNotFound)
+
+					return
+				}
+
+				download(response, request)
+			default:
+				t.Error("attachment proof followed an unexpected route")
+				response.WriteHeader(http.StatusNotFound)
+			}
+		}),
+	)
+	t.Cleanup(server.Close)
+
+	ledger, err := numina.OpenLedger(
+		t.Context(),
+		server.URL,
+		postingToken,
+		testCompanyID,
+		server.Client(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ledger
+}
 
 func TestLedgerWritesOnlyToPinnedCompany(t *testing.T) {
 	t.Parallel()

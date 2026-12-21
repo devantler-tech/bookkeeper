@@ -3,10 +3,13 @@ package numina
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,14 +18,17 @@ import (
 )
 
 const (
-	bankPageLimit = 200
-	maxBankScan   = 2400
-	journalPath   = "/v1/journal-entries/"
-	entityTag     = "ETag"
+	bankPageLimit      = 200
+	maxBankScan        = 2400
+	maxAttachmentBytes = 10 << 20
+	attachmentPath     = "/v1/attachments/"
+	journalPath        = "/v1/journal-entries/"
+	entityTag          = "ETag"
 )
 
 var (
 	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	attachmentFileID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 	strongRevision    = regexp.MustCompile(`^"[\x21\x23-\x7e]{1,256}"$`)
 	errLedgerID       = errors.New("invalid Numina identifier")
 	errLedgerCompany  = errors.New("company or base currency did not match")
@@ -176,14 +182,27 @@ func (c *Ledger) JournalEntry(ctx context.Context, entryID string) (JournalEntry
 	return entry, err
 }
 
-// Attachment returns the current voucher and its journal links.
-func (c *Ledger) Attachment(ctx context.Context, id string) (Attachment, error) {
-	var voucher Attachment
+// Attachment returns the current voucher and its journal links. If Numina omitted
+// the digest, a processed voucher with one original PDF can be verified by its bytes.
+func (c *Ledger) Attachment(ctx context.Context, attachmentID string) (Attachment, error) {
+	var response attachmentDetail
 
-	err := c.readRecord(ctx, "/v1/attachments/", id, &voucher)
-	if err == nil && voucher.ID != id {
-		err = errLedgerResponse
+	err := c.readRecord(ctx, attachmentPath, attachmentID, &response)
+	if err != nil {
+		return response.Attachment, err
 	}
+
+	voucher := response.Attachment
+	if voucher.ID != attachmentID {
+		return voucher, errLedgerResponse
+	}
+
+	fileID := response.originalPDF()
+	if fileID == "" {
+		return voucher, nil
+	}
+
+	voucher.ContentSHA256, err = c.originalAttachmentDigest(ctx, attachmentID, fileID)
 
 	return voucher, err
 }
@@ -220,6 +239,74 @@ func (c *Ledger) Book(ctx context.Context, entry JournalEntry) error {
 	_, err := c.call(ctx, http.MethodPost, journalPath+entry.ID+"/book", nil, entry.Revision)
 
 	return err
+}
+
+type attachmentDetail struct {
+	Attachment
+
+	Files []struct {
+		ID          string `json:"id"`
+		ContentType string `json:"content_type"`
+	} `json:"files"`
+}
+
+func (detail attachmentDetail) originalPDF() string {
+	if detail.ContentSHA256 != "" || detail.Status != "processed" {
+		return ""
+	}
+
+	if detail.Empty == nil || *detail.Empty || detail.FileCount != 1 || len(detail.Files) != 1 {
+		return ""
+	}
+
+	file := detail.Files[0]
+	if file.ContentType != "application/pdf" || !attachmentFileID.MatchString(file.ID) {
+		return ""
+	}
+
+	return file.ID
+}
+
+func (c *Ledger) originalAttachmentDigest(
+	ctx context.Context,
+	attachmentID, fileID string,
+) (string, error) {
+	endpoint := c.baseURL + attachmentPath + attachmentID + "/files/" + fileID
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", errBadRequest
+	}
+
+	request.Header.Set("Authorization", "Bearer "+c.token)
+	request.Header.Set("Accept", "application/octet-stream")
+	request.Header.Set("Cache-Control", "no-cache")
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return "", errUnreachable
+	}
+
+	defer func() { _ = response.Body.Close() }()
+
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%w with HTTP status %d", errLedgerRefused, response.StatusCode)
+	}
+
+	contentType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil ||
+		(contentType != "application/pdf" && contentType != "application/octet-stream") {
+		return "", errLedgerResponse
+	}
+
+	hash := sha256.New()
+
+	count, err := io.Copy(hash, io.LimitReader(response.Body, maxAttachmentBytes+1))
+	if err != nil || count == 0 || count > maxAttachmentBytes {
+		return "", errUnreadable
+	}
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (c *Ledger) readRecord(ctx context.Context, path, id string, result any) error {
