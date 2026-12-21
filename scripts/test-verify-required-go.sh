@@ -151,3 +151,8 @@ check unsigned-source 1 'the workflow source is not a signed ancestor of catalog
 check unprotected-source 1 'the workflow source branch is missing its required protection'
 check unchecked-source 1 'the workflow source branch is missing its required protection'
 check superseded 1 'the PR revision or target changed'
+
+jq '.pull_request.head.repo.id = 43' "$GITHUB_EVENT_PATH" >"$work/fork.json"
+GITHUB_EVENT_PATH="$work/fork.json" check fork 1 'this event did not identify a same-repository default-branch PR'
+jq '.pull_request.base.ref = "stack-parent"' "$GITHUB_EVENT_PATH" >"$work/stacked.json"
+GITHUB_EVENT_PATH="$work/stacked.json" check stacked 1 'this event did not identify a same-repository default-branch PR'

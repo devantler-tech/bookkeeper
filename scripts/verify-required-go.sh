@@ -26,11 +26,11 @@ subject="$(jq -ce '
   | .pull_request
   | select((.number | positive_integer) and .base.repo.id == $repository.id)
   | select(.base.ref == $repository.default_branch and (.base.ref | length > 0))
-  | select((.head.repo.id | positive_integer) and (.head.ref | length > 0))
+  | select(.head.repo.id == $repository.id and (.head.ref | length > 0))
   | select(.head.sha | test("^[0-9a-f]{40}$"))
   | {number, base: .base.ref, repo: .base.repo.id, head: .head.sha,
      head_ref: .head.ref, head_repo: .head.repo.id}
-' "$GITHUB_EVENT_PATH")" || fail 'this event did not identify a default-branch PR'
+' "$GITHUB_EVENT_PATH")" || fail 'this event did not identify a same-repository default-branch PR'
 
 number="$(jq -r '.number' <<<"$subject")"
 head="$(jq -r '.head' <<<"$subject")"

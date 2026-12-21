@@ -9,7 +9,12 @@ permissions: {}
 
 jobs:
   go-validation:
-    if: github.repository != 'devantler-tech/bookkeeper' || github.event_name != 'pull_request' || github.base_ref != github.event.repository.default_branch
+    # GitHub can omit the native run's PR association for fork contributions.
+    if: >-
+      github.repository != 'devantler-tech/bookkeeper'
+      || github.event_name != 'pull_request'
+      || github.base_ref != github.event.repository.default_branch
+      || github.event.pull_request.head.repo.id != github.event.repository.id
     uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@ee4117a3442b9374d5ca257c5ff2fb065e98e847 # v26.13.1
     permissions:
       contents: read
@@ -33,7 +38,11 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      USE_NATIVE_GO: ${{ github.repository == 'devantler-tech/bookkeeper' && github.event_name == 'pull_request' && github.base_ref == github.event.repository.default_branch }}
+      USE_NATIVE_GO: >-
+        ${{ github.repository == 'devantler-tech/bookkeeper'
+        && github.event_name == 'pull_request'
+        && github.base_ref == github.event.repository.default_branch
+        && github.event.pull_request.head.repo.id == github.event.repository.id }}
     steps:
       - name: Require completed Go validation
         if: env.USE_NATIVE_GO != 'true'
