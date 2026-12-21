@@ -32,7 +32,8 @@ var (
 	errPostingPolicy = errors.New(
 		"posting policy is missing a company, shared mail account, trusted folder, start date or supplier rule",
 	)
-	errPostingToken = errors.New("posting requires a separate valid Numina ledger key")
+	errPostingToken   = errors.New("posting requires a separate valid Numina ledger key")
+	errPostingCompany = errors.New("posting policy does not match the configured Numina company")
 )
 
 type postingFlags struct {
@@ -122,7 +123,7 @@ func preparePosting(
 		return disabled, nil
 	}
 
-	policy, err := readPostingPolicy(opts.posting.policyPath)
+	policy, err := readPostingPolicy(opts.posting.policyPath, opts.numinaCompanyID)
 	if err != nil {
 		return disabled, err
 	}
@@ -142,7 +143,7 @@ func preparePosting(
 		return disabled, errPostingToken
 	}
 
-	err = inbox.VerifyCompany(ctx, policy.CompanyID)
+	err = inbox.VerifyUploadCompany(ctx, policy.CompanyID)
 	if err != nil {
 		return disabled, fmt.Errorf("verify voucher upload company: %w", err)
 	}
@@ -199,7 +200,7 @@ func (p *postingRun) reconcile(
 	return nil
 }
 
-func readPostingPolicy(path string) (policyFile, error) {
+func readPostingPolicy(path, expectedCompany string) (policyFile, error) {
 	var policy policyFile
 
 	data, err := readBoundedFile(path, maxPostingPolicyBytes)
@@ -213,6 +214,10 @@ func readPostingPolicy(path string) (policyFile, error) {
 	err = decoder.Decode(&policy)
 	if err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
 		return policy, errPostingFile
+	}
+
+	if expectedCompany != "" && !strings.EqualFold(expectedCompany, policy.CompanyID) {
+		return policy, errPostingCompany
 	}
 
 	return policy, nil

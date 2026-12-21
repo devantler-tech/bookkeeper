@@ -23,6 +23,7 @@ const (
 	testMailCapability = "urn:ietf:params:jmap:mail"
 	testReadOnly       = "isReadOnly"
 	testName           = "name"
+	testUploadScope    = "documents:write"
 )
 
 func mailServer(t *testing.T, moved *[]string) *httptest.Server {
@@ -159,50 +160,133 @@ func TestPostingFlagsRequireAnExplicitPolicyAndScopedToken(t *testing.T) {
 	}
 }
 
+type postingIdentityCase struct {
+	name, configuredCompany, uploadCompany, ledgerCompany, refusal string
+	scopes                                                         []string
+	wantProfile, wantLedger                                        int32
+}
+
 func TestPostingChecksBothCompaniesBeforeReadingMailOrUploading(t *testing.T) {
 	t.Parallel()
 
 	const (
 		expected = "00000000-0000-4000-8000-000000000101"
 		other    = "00000000-0000-4000-8000-000000000102"
+	)
+
+	uploadOnly := []string{testUploadScope}
+	for _, test := range []postingIdentityCase{
+		{
+			name: "configured company differs", configuredCompany: other, uploadCompany: expected,
+			ledgerCompany: expected, refusal: "posting policy does not match",
+			scopes: uploadOnly, wantProfile: 0, wantLedger: 0,
+		},
+		{
+			name: "upload company differs", configuredCompany: expected, uploadCompany: other,
+			ledgerCompany: expected, refusal: "verify voucher upload company",
+			scopes: uploadOnly, wantProfile: 1, wantLedger: 0,
+		},
+		{
+			name: "upload key has ledger rights", configuredCompany: expected, uploadCompany: expected,
+			ledgerCompany: expected, refusal: "verify voucher upload company",
+			scopes: []string{testUploadScope, "journal:book"}, wantProfile: 1, wantLedger: 0,
+		},
+		{
+			name: "ledger company differs", configuredCompany: expected, uploadCompany: expected,
+			ledgerCompany: other, refusal: "company or base currency",
+			scopes: uploadOnly, wantProfile: 1, wantLedger: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			assertPostingIdentityRefusal(t, expected, test)
+		})
+	}
+}
+
+func assertPostingIdentityRefusal(t *testing.T, expected string, test postingIdentityCase) {
+	t.Helper()
+
+	const (
 		uploader = "fixture-upload"
 		ledger   = "fixture-ledger"
 	)
 
-	var unexpected atomic.Int32
+	var profiles, ledgers, unexpected atomic.Int32
 
-	service := httptest.NewServer(
-		http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-			if request.Method != http.MethodGet || request.URL.Path != "/v1/company" {
-				unexpected.Add(1)
-				response.WriteHeader(http.StatusBadRequest)
-
-				return
-			}
-
-			company := expected
-			if request.Header.Get("Authorization") == "Bearer "+uploader {
-				company = other
-			}
-
-			jmaptest.WriteJSON(response, map[string]string{"id": company, "base_currency": "DKK"})
-		}),
-	)
-	defer service.Close()
+	service := postingIdentityServer(t, test.uploadCompany, test.ledgerCompany, test.scopes,
+		uploader, ledger, &profiles, &ledgers, &unexpected)
 
 	var output bytes.Buffer
 
 	flags := args(
 		service.URL, service.URL, secret(t, "fixture-mail"), secret(t, uploader),
+		"--numina-company-id", test.configuredCompany,
 		"--posting-policy-file", secret(t, testPostingPolicy(expected)),
 		"--numina-ledger-token-file", secret(t, ledger),
+		"--post-ready-vouchers",
 	)
 
 	status := run(t.Context(), flags, &output, service.Client())
-	if status == 0 || unexpected.Load() != 0 ||
-		!strings.Contains(output.String(), "verify voucher upload company") {
-		t.Fatal("mismatched Numina companies must stop before reading or uploading mail")
+
+	if status == 0 ||
+		profiles.Load() != test.wantProfile ||
+		ledgers.Load() != test.wantLedger ||
+		unexpected.Load() != 0 ||
+		!strings.Contains(output.String(), test.refusal) {
+		t.Fatalf("exit %d, profiles %d, ledger checks %d, unexpected %d: %s",
+			status, profiles.Load(), ledgers.Load(), unexpected.Load(), output.String())
 	}
+}
+
+func postingIdentityServer(
+	t *testing.T,
+	uploadCompany, ledgerCompany string,
+	scopes []string,
+	uploader, ledger string,
+	profiles, ledgers, unexpected *atomic.Int32,
+) *httptest.Server {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(
+		"GET "+testNuminaProfilePath,
+		func(response http.ResponseWriter, request *http.Request) {
+			if request.Header.Get("Authorization") != "Bearer "+uploader {
+				unexpected.Add(1)
+			}
+
+			profiles.Add(1)
+			writeUploadProfile(response, uploadCompany, scopes)
+		},
+	)
+	mux.HandleFunc("GET /v1/company", func(response http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer "+ledger {
+			unexpected.Add(1)
+		}
+
+		ledgers.Add(1)
+		jmaptest.WriteJSON(response, map[string]string{"id": ledgerCompany, "base_currency": "DKK"})
+	})
+	mux.HandleFunc("/", func(response http.ResponseWriter, _ *http.Request) {
+		unexpected.Add(1)
+		response.WriteHeader(http.StatusBadRequest)
+	})
+
+	service := httptest.NewServer(mux)
+	t.Cleanup(service.Close)
+
+	return service
+}
+
+func writeUploadProfile(response http.ResponseWriter, company string, scopes []string) {
+	jmaptest.WriteJSON(response, map[string]any{
+		"auth_type": "api_key",
+		"user":      nil,
+		"company":   map[string]string{"id": company},
+		"scopes":    scopes,
+	})
 }
 
 func testPostingPolicy(company string) string {
@@ -325,6 +409,8 @@ func testPostingServer(
 	srv = httptest.NewServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 			switch req.Method + " " + req.URL.Path {
+			case "GET " + testNuminaProfilePath:
+				writeUploadProfile(writer, company, []string{testUploadScope})
 			case "GET /v1/company":
 				jmaptest.WriteJSON(
 					writer,

@@ -18,6 +18,7 @@ mail:
 
 numina:
   url: https://api.numina.app
+  companyId: "" # require this company UUID and exact upload-only API key scope when set
 
 # The separate policy and ledger key are mounted only for preview or posting.
 posting:

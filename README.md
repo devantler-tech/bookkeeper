@@ -66,6 +66,10 @@ For mounted settings, use `--mail-user-file` for the mailbox name and
 `--since-file` for the first collection day in `YYYY-MM-DD` format.
 Each file holds a single line. Choose one input form for each setting.
 
+Set `numina.companyId` in Helm or pass `--numina-company-id` to bind a run to the approved company
+UUID. For a sandbox run, use the test company's UUID. Bookkeeper checks the company and the exact
+`documents:write` scope of the API key before reading mail.
+
 ## What it needs
 
 - The mailbox's JMAP address and password.
