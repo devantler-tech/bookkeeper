@@ -118,6 +118,59 @@ func TestAdvanceRecoversLostPostingResponseByReadback(t *testing.T) {
 	}
 }
 
+func TestAdvanceConfirmsBookingAfterVATSplit(t *testing.T) {
+	t.Parallel()
+
+	checkBookingWithVATLines(t, candidate(), func(current *posting.Candidate) {
+		current.Entry.Lines[0].Amount = "98.75"
+		current.Entry.Lines[0].AmountDKK = "98.75"
+		vat := numina.JournalLine{
+			AccountID: "test-vat", AccountNumber: 6900, Amount: "24.69", AmountDKK: "24.69",
+			Currency: dkk, Rate: "1", VATCode: new("I25"),
+		}
+		current.Entry.Lines = append([]numina.JournalLine{vat}, current.Entry.Lines...)
+	})
+}
+
+func TestAdvanceConfirmsForeignBookingWithBalancedVATEntries(t *testing.T) {
+	t.Parallel()
+
+	foreign := candidate()
+	foreign.Voucher.Currency = usd
+	foreign.Voucher.AmountMinor = 2000
+	foreign.Entry.Lines[0].Amount = "20.00"
+	foreign.Entry.Lines[0].Currency = usd
+	foreign.Entry.Lines[0].Rate = "6.172"
+
+	checkBookingWithVATLines(t, foreign, func(current *posting.Candidate) {
+		current.Entry.Lines[0].AmountDKK = grossDKK
+		current.Entry.Lines = append(current.Entry.Lines,
+			numina.JournalLine{
+				AccountID: "test-vat-input", AccountNumber: 6900,
+				Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: nil,
+			},
+			numina.JournalLine{
+				AccountID: "test-vat-output", AccountNumber: 6901,
+				Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: nil,
+			},
+		)
+	})
+}
+
+func checkBookingWithVATLines(
+	t *testing.T, current posting.Candidate, addVAT func(*posting.Candidate),
+) {
+	t.Helper()
+
+	ledger := fakeLedger{
+		current: current, lookups: 0, links: 0, books: 0, afterLink: nil,
+		afterBook: addVAT, bookError: nil,
+	}
+
+	advanceAndCheck(t, &ledger, posting.Posted, 1)
+	advanceAndCheck(t, &ledger, posting.AlreadyPosted, 1)
+}
+
 func TestAdvanceRejectsMismatchedBookingReadback(t *testing.T) {
 	t.Parallel()
 
@@ -131,94 +184,10 @@ func TestAdvanceRejectsMismatchedBookingReadback(t *testing.T) {
 		},
 		{"different date", func(c *posting.Candidate) { c.Entry.Date = "2026-03-04" }},
 		{"invoice linked", func(c *posting.Candidate) { c.Entry.InvoiceID = "different-invoice" }},
-		{
-			"different expense account",
-			func(c *posting.Candidate) { c.Entry.Lines[0].AccountID = "changed-expense" },
-		},
+		{"different expense account", func(c *posting.Candidate) {
+			c.Entry.Lines[0].AccountID = "changed-expense"
+		}},
 		{"different bank credit", func(c *posting.Candidate) { c.Entry.Lines[1].Amount = "-1.00" }},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			ledger := fakeLedger{
-				current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil,
-				afterBook: test.change, bookError: nil,
-			}
-
-			got, err := posting.Advance(
-				t.Context(),
-				&ledger,
-				ledger.current.Voucher,
-				ledger.current.Policy,
-			)
-			if err == nil || got != posting.Deferred || ledger.books != 1 {
-				t.Fatalf(
-					"Advance() = %v, %v, books %d; want one write and an unconfirmed outcome",
-					got,
-					err,
-					ledger.books,
-				)
-			}
-		})
-	}
-}
-
-func TestAdvanceConfirmsBookingAfterVATSplit(t *testing.T) {
-	t.Parallel()
-
-	ledger := fakeLedger{
-		current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil, bookError: nil,
-		afterBook: func(current *posting.Candidate) {
-			current.Entry.Lines[0].Amount = "98.75"
-			current.Entry.Lines[0].AmountDKK = "98.75"
-			vat := numina.JournalLine{
-				AccountID: "test-vat", AccountNumber: 6900, Amount: "24.69", AmountDKK: "24.69",
-				Currency: dkk, Rate: "1", VATCode: new("I25"),
-			}
-			current.Entry.Lines = append([]numina.JournalLine{vat}, current.Entry.Lines...)
-		},
-	}
-	advanceAndCheck(t, &ledger, posting.Posted, 1)
-}
-
-func TestAdvanceConfirmsForeignBookingWithBalancedVATEntries(t *testing.T) {
-	t.Parallel()
-
-	ledger := fakeLedger{
-		current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil, bookError: nil,
-		afterBook: func(current *posting.Candidate) {
-			current.Entry.Lines[0].AmountDKK = grossDKK
-			current.Entry.Lines = append(current.Entry.Lines,
-				numina.JournalLine{
-					AccountID: "test-vat-input", AccountNumber: 6900,
-					Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: nil,
-				},
-				numina.JournalLine{
-					AccountID: "test-vat-output", AccountNumber: 6901,
-					Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: nil,
-				},
-			)
-		},
-	}
-	ledger.current.Voucher.Currency = usd
-	ledger.current.Voucher.AmountMinor = 2000
-	ledger.current.Entry.Lines[0].Amount = "20.00"
-	ledger.current.Entry.Lines[0].Currency = usd
-	ledger.current.Entry.Lines[0].Rate = "6.172"
-
-	advanceAndCheck(t, &ledger, posting.Posted, 1)
-	advanceAndCheck(t, &ledger, posting.AlreadyPosted, 1)
-}
-
-func TestAdvanceLeavesInvalidPostedAmountsForReview(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		change func(*posting.Candidate)
-	}{
 		{"unbalanced ledger", func(c *posting.Candidate) {
 			c.Entry.Lines[0].Amount = "0.01"
 			c.Entry.Lines[0].AmountDKK = "0.01"
@@ -241,33 +210,34 @@ func TestAdvanceLeavesInvalidPostedAmountsForReview(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			ledger := fakeLedger{
-				current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil,
-				afterBook: test.change, bookError: nil,
-			}
-			voucher, policy := ledger.current.Voucher, ledger.current.Policy
-
-			got, err := posting.Advance(t.Context(), &ledger, voucher, policy)
-			if err == nil || got != posting.Deferred || ledger.books != 1 {
-				t.Fatalf(
-					"first Advance() = %v, %v, books %d; want one write and an unconfirmed outcome",
-					got,
-					err,
-					ledger.books,
-				)
-			}
-
-			got, err = posting.Advance(t.Context(), &ledger, voucher, policy)
-			if err != nil || got != posting.Deferred || ledger.links != 1 || ledger.books != 1 {
-				t.Fatalf(
-					"repeat Advance() = %v, %v, links %d, books %d; want review without another write",
-					got,
-					err,
-					ledger.links,
-					ledger.books,
-				)
-			}
+			checkMismatchedBookingReadback(t, test.change)
 		})
+	}
+}
+
+func checkMismatchedBookingReadback(t *testing.T, change func(*posting.Candidate)) {
+	t.Helper()
+
+	ledger := fakeLedger{
+		current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil,
+		afterBook: change, bookError: nil,
+	}
+	voucher, policy := ledger.current.Voucher, ledger.current.Policy
+
+	got, err := posting.Advance(t.Context(), &ledger, voucher, policy)
+	if err == nil || got != posting.Deferred || ledger.books != 1 {
+		t.Fatalf(
+			"first Advance() = %v, %v, books %d; want one write and an unconfirmed outcome",
+			got, err, ledger.books,
+		)
+	}
+
+	got, err = posting.Advance(t.Context(), &ledger, voucher, policy)
+	if err != nil || got != posting.Deferred || ledger.links != 1 || ledger.books != 1 {
+		t.Fatalf(
+			"repeat Advance() = %v, %v, links %d, books %d; want review without another write",
+			got, err, ledger.links, ledger.books,
+		)
 	}
 }
 
