@@ -264,6 +264,7 @@ func candidate() posting.Candidate {
 		Years: []numina.AccountingYear{
 			{Start: "2026-01-01", End: "2026-12-31", Closed: new(false)},
 		},
+		VATRate: "25",
 	}
 }
 

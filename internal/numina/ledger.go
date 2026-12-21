@@ -218,6 +218,37 @@ func (c *Ledger) AccountingYears(ctx context.Context) ([]AccountingYear, error) 
 	return periods.Years, err
 }
 
+// VATRate reads the configured company's rate when exactly one entry defines the code.
+func (c *Ledger) VATRate(ctx context.Context, code string) (json.Number, error) {
+	var catalogue struct {
+		Codes []struct {
+			Code string      `json:"vat_code"`
+			Rate json.Number `json:"rate"`
+		} `json:"vat_codes"`
+	}
+
+	err := c.read(ctx, "/v1/vat-codes", &catalogue)
+	if err != nil {
+		return "", err
+	}
+
+	var rate json.Number
+
+	for _, entry := range catalogue.Codes {
+		if entry.Code != code {
+			continue
+		}
+
+		if rate != "" || entry.Rate == "" {
+			return "", nil
+		}
+
+		rate = entry.Rate
+	}
+
+	return rate, nil
+}
+
 // Attach sets only the already uploaded voucher on the observed revision of an existing draft.
 func (c *Ledger) Attach(ctx context.Context, entry JournalEntry, attachmentID string) error {
 	if !uuidPattern.MatchString(entry.ID) || !uuidPattern.MatchString(attachmentID) {

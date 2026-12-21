@@ -134,8 +134,8 @@ func bookedPaymentLines(current Candidate) (numina.JournalLine, numina.JournalLi
 	bankAmount, amountOK := minorUnits(current.Bank.Amount)
 	valid := expenseOK && creditOK && amountOK && expense.AccountID != credit.AccountID &&
 		lineMatches(credit, bankAmount, localCurrency, "") &&
-		bookedExpenseMatches(expense, current.Voucher, current.Policy) &&
-		(current.Policy.ExpenseVAT != "" || len(lines) == draftPaymentLines) && balancedBookedLines(lines)
+		bookedExpenseMatches(expense, current.Voucher) &&
+		bookedVATMatches(current, expense, credit) && balancedBookedLines(lines)
 
 	return expense, credit, valid
 }
@@ -198,13 +198,62 @@ func validBookedForeignAmount(line numina.JournalLine, original, dkk int64) bool
 	return knownVoucherCurrency(line.Currency) && rateOK && rate.Sign() > 0 && signOK
 }
 
-func bookedExpenseMatches(line numina.JournalLine, voucher Voucher, policy SupplierPolicy) bool {
+func bookedExpenseMatches(line numina.JournalLine, voucher Voucher) bool {
 	dkk, dkkOK := minorUnits(line.AmountDKK)
 	amount, ok := minorUnits(line.Amount)
 
 	return dkkOK && dkk > 0 && ok && line.Currency == voucher.Currency && amount > 0 &&
-		amount <= voucher.AmountMinor &&
-		(policy.ExpenseVAT != "" || (amount == voucher.AmountMinor && vatMatches(line, "")))
+		amount <= voucher.AmountMinor
+}
+
+func bookedVATMatches(current Candidate, expense, credit numina.JournalLine) bool {
+	code := current.Policy.ExpenseVAT
+	if code == "" {
+		return unsplitBookedExpenseMatches(current, expense)
+	}
+
+	rate, ok := decimal(current.VATRate)
+	if !ok || rate.Sign() < 0 {
+		return false
+	}
+
+	if rate.Sign() == 0 {
+		return unsplitBookedExpenseMatches(current, expense)
+	}
+
+	return (vatMatches(expense, "") || vatMatches(expense, code)) &&
+		bookedVATSplitsMatch(current.Entry.Lines, expense.AccountID, credit.AccountNumber, code)
+}
+
+func unsplitBookedExpenseMatches(current Candidate, expense numina.JournalLine) bool {
+	amount, ok := minorUnits(expense.Amount)
+
+	return len(current.Entry.Lines) == draftPaymentLines && ok &&
+		amount == current.Voucher.AmountMinor && vatMatches(expense, current.Policy.ExpenseVAT)
+}
+
+func bookedVATSplitsMatch(
+	lines []numina.JournalLine,
+	expenseID string,
+	bankNumber int,
+	code string,
+) bool {
+	found := false
+
+	for _, line := range lines {
+		if line.AccountID == expenseID || line.AccountNumber == bankNumber {
+			continue
+		}
+
+		dkk, ok := minorUnits(line.AmountDKK)
+		if !ok || dkk == 0 || !vatMatches(line, code) {
+			return false
+		}
+
+		found = true
+	}
+
+	return found
 }
 
 func sameRecords(before, after Candidate) bool {
@@ -235,7 +284,7 @@ func confirmedBookedPayment(current Candidate) (numina.JournalLine, numina.Journ
 func bookedEntryMatches(current Candidate) bool {
 	entry := current.Entry
 
-	return entry.ID != "" && entry.State == "booked" && entry.Date == current.Bank.Date &&
+	return entry.ID != "" && entry.State == bookedState && entry.Date == current.Bank.Date &&
 		entry.ContactID != "" && entry.ContactID == current.Policy.ContactID && entry.InvoiceID == ""
 }
 
@@ -246,5 +295,6 @@ func postedBankLink(current Candidate) bool {
 		return false
 	}
 
-	return bank.JournalEntries[0].ID == current.Entry.ID && bank.JournalEntries[0].State == "booked"
+	return bank.JournalEntries[0].ID == current.Entry.ID &&
+		bank.JournalEntries[0].State == bookedState
 }

@@ -164,6 +164,12 @@ func attachmentLedger(t *testing.T, detail string, download http.HandlerFunc) *n
 			}
 		}),
 	)
+
+	return openFixtureLedger(t, server)
+}
+
+func openFixtureLedger(t *testing.T, server *httptest.Server) *numina.Ledger {
+	t.Helper()
 	t.Cleanup(server.Close)
 
 	ledger, err := numina.OpenLedger(
@@ -178,6 +184,49 @@ func attachmentLedger(t *testing.T, detail string, download http.HandlerFunc) *n
 	}
 
 	return ledger
+}
+
+func TestLedgerReadsOneExactVATRate(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name  string
+		codes string
+		want  string
+	}{
+		{"configured code", `[{"vat_code":"I25","rate":25},{"vat_code":"Z0","rate":0}]`, "25"},
+		{"another code", `[{"vat_code":"U25","rate":25}]`, ""},
+		{"missing rate", `[{"vat_code":"I25"}]`, ""},
+		{"duplicate code", `[{"vat_code":"I25","rate":25},{"vat_code":"I25","rate":0}]`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			handlers := http.NewServeMux()
+			handlers.HandleFunc("GET /v1/company", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"id":%q,"base_currency":"DKK"}`, testCompanyID)
+			})
+			handlers.HandleFunc(
+				"GET /v1/vat-codes",
+				func(response http.ResponseWriter, request *http.Request) {
+					if request.Header.Get("Authorization") != "Bearer "+postingToken {
+						t.Error("VAT catalogue did not use the ledger credential")
+						response.WriteHeader(http.StatusUnauthorized)
+
+						return
+					}
+
+					_, _ = fmt.Fprintf(response, `{"vat_codes":%s}`, test.codes)
+				},
+			)
+			ledger := openFixtureLedger(t, httptest.NewServer(handlers))
+
+			rate, err := ledger.VATRate(t.Context(), "I25")
+			if rate.String() != test.want || err != nil {
+				t.Fatalf("VATRate() = %q, %v; want %q", rate, err, test.want)
+			}
+		})
+	}
 }
 
 func TestLedgerWritesOnlyToPinnedCompany(t *testing.T) {

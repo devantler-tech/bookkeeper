@@ -92,7 +92,9 @@ ready drafts. Both modes require that the owner's shared account be read-only an
 receipt folder. Use `posting.mode=disabled` for the regular upload-only collector. Keep the upload
 key limited to `documents:write`. Bookkeeper verifies its company through the key's identity
 endpoint. The separate ledger key reads the company, transactions, journal, attachments and
-accounting years. Use draft-update and booking rights only for `posting.mode=post`.
+accounting years. It also reads the company's VAT codes to verify booked entries. Entries with
+missing or conflicting VAT evidence stay available for review. Use draft-update and booking
+rights only for `posting.mode=post`.
 
 The policy identifies the Numina company, the verified mail folder, the first day eligible for
 posting, and the known supplier's accounting treatment. This synthetic example shows the shape.

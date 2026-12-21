@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	bookedState       = "booked"
 	dayLayout         = "2006-01-02"
 	localCurrency     = "DKK"
 	minReferenceBytes = 6
@@ -77,6 +78,7 @@ type Candidate struct {
 	Entry       numina.JournalEntry
 	Attachment  numina.Attachment
 	Years       []numina.AccountingYear
+	VATRate     json.Number
 }
 
 // NextAction links a voucher when the draft's transaction is confirmed. Booking also requires

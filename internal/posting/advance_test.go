@@ -16,7 +16,7 @@ func TestAdvanceAttachesBeforeTheDraftIsReadyToBook(t *testing.T) {
 	t.Parallel()
 
 	ledger := fakeLedger{
-		current: candidate(), lookups: 0, links: 0, books: 0,
+		current: untaxedCandidate(), lookups: 0, links: 0, books: 0,
 		afterLink: nil, afterBook: nil, bookError: nil,
 	}
 	ledger.current.Entry.Lines[0].AccountID = ""
@@ -50,7 +50,7 @@ func TestAdvanceVerifiesAttachmentAndPosting(t *testing.T) {
 	t.Parallel()
 
 	ledger := fakeLedger{
-		current:   candidate(),
+		current:   untaxedCandidate(),
 		lookups:   0,
 		links:     0,
 		books:     0,
@@ -103,7 +103,7 @@ func TestAdvanceRecoversLostPostingResponseByReadback(t *testing.T) {
 	t.Parallel()
 
 	ledger := fakeLedger{
-		current:   candidate(),
+		current:   untaxedCandidate(),
 		lookups:   0,
 		links:     0,
 		books:     0,
@@ -121,43 +121,59 @@ func TestAdvanceRecoversLostPostingResponseByReadback(t *testing.T) {
 func TestAdvanceConfirmsBookingAfterVATSplit(t *testing.T) {
 	t.Parallel()
 
-	checkBookingWithVATLines(t, candidate(), func(current *posting.Candidate) {
-		current.Entry.Lines[0].Amount = "98.75"
-		current.Entry.Lines[0].AmountDKK = "98.75"
-		vat := numina.JournalLine{
-			AccountID: "test-vat", AccountNumber: 6900, Amount: "24.69", AmountDKK: "24.69",
-			Currency: dkk, Rate: "1", VATCode: new("I25"),
-		}
-		current.Entry.Lines = append([]numina.JournalLine{vat}, current.Entry.Lines...)
-	})
+	checkSuccessfulBooking(t, candidate(), addDomesticVATSplit)
+}
+
+func addDomesticVATSplit(current *posting.Candidate) {
+	expense := &current.Entry.Lines[0]
+	expense.Amount, expense.AmountDKK, expense.VATCode = "98.75", "98.75", nil
+	vat := numina.JournalLine{
+		AccountID: "test-vat", AccountNumber: 6900, Amount: "24.69", AmountDKK: "24.69",
+		Currency: dkk, Rate: "1", VATCode: new(current.Policy.ExpenseVAT),
+	}
+	current.Entry.Lines = append(current.Entry.Lines, vat)
+}
+
+func TestAdvanceConfirmsBookingWithZeroRateVATCode(t *testing.T) {
+	t.Parallel()
+
+	zeroRate := candidate()
+	zeroRate.Policy.ExpenseVAT = "Z0"
+	zeroRate.VATRate = "0"
+	zeroRate.Entry.Lines[0].VATCode = new(zeroRate.Policy.ExpenseVAT)
+
+	checkSuccessfulBooking(t, zeroRate, nil)
 }
 
 func TestAdvanceConfirmsForeignBookingWithBalancedVATEntries(t *testing.T) {
 	t.Parallel()
 
 	foreign := candidate()
+	foreign.Policy.ExpenseVAT = "R25"
 	foreign.Voucher.Currency = usd
 	foreign.Voucher.AmountMinor = 2000
 	foreign.Entry.Lines[0].Amount = "20.00"
 	foreign.Entry.Lines[0].Currency = usd
 	foreign.Entry.Lines[0].Rate = "6.172"
+	foreign.Entry.Lines[0].VATCode = new(foreign.Policy.ExpenseVAT)
 
-	checkBookingWithVATLines(t, foreign, func(current *posting.Candidate) {
+	checkSuccessfulBooking(t, foreign, func(current *posting.Candidate) {
 		current.Entry.Lines[0].AmountDKK = grossDKK
+		code := new(current.Policy.ExpenseVAT)
 		current.Entry.Lines = append(current.Entry.Lines,
 			numina.JournalLine{
 				AccountID: "test-vat-input", AccountNumber: 6900,
-				Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: nil,
+				Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: code,
 			},
 			numina.JournalLine{
 				AccountID: "test-vat-output", AccountNumber: 6901,
-				Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: nil,
+				Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: code,
 			},
 		)
 	})
 }
 
-func checkBookingWithVATLines(
+func checkSuccessfulBooking(
 	t *testing.T, current posting.Candidate, addVAT func(*posting.Candidate),
 ) {
 	t.Helper()
@@ -171,13 +187,24 @@ func checkBookingWithVATLines(
 	advanceAndCheck(t, &ledger, posting.AlreadyPosted, 1)
 }
 
+func untaxedCandidate() posting.Candidate {
+	current := candidate()
+	current.Policy.ExpenseVAT = ""
+	current.Entry.Lines[0].VATCode = nil
+	current.VATRate = ""
+
+	return current
+}
+
+type bookedReadbackCase struct {
+	name   string
+	change func(*posting.Candidate)
+}
+
 func TestAdvanceRejectsMismatchedBookingReadback(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name   string
-		change func(*posting.Candidate)
-	}{
+	checkMismatchedBookingReadbacks(t, untaxedCandidate, []bookedReadbackCase{
 		{
 			"different supplier",
 			func(c *posting.Candidate) { c.Entry.ContactID = "changed-contact" },
@@ -198,28 +225,64 @@ func TestAdvanceRejectsMismatchedBookingReadback(t *testing.T) {
 		{"inconsistent DKK bank line", func(c *posting.Candidate) {
 			c.Entry.Lines[1].AmountDKK = "-123.45"
 		}},
+	})
+}
+
+func TestAdvanceRequiresEvidenceOfBookedVAT(t *testing.T) {
+	t.Parallel()
+
+	checkMismatchedBookingReadbacks(t, candidate, []bookedReadbackCase{
+		{"configured VAT missing on a balanced entry", func(c *posting.Candidate) {
+			c.Entry.Lines[0].VATCode = nil
+		}},
+		{"configured VAT only on the unsplit expense", func(*posting.Candidate) {}},
+		{"another VAT code on the tax line", func(c *posting.Candidate) {
+			addDomesticVATSplit(c)
+			c.Entry.Lines[2].VATCode = new("other-vat")
+		}},
+		{"unclassified tax line", func(c *posting.Candidate) {
+			addDomesticVATSplit(c)
+			c.Entry.Lines[2].VATCode = nil
+		}},
+		{"company rate missing", func(c *posting.Candidate) {
+			addDomesticVATSplit(c)
+			c.VATRate = ""
+		}},
 		{"duplicate bank credit in a balanced ledger", func(c *posting.Candidate) {
+			addDomesticVATSplit(c)
 			c.Entry.Lines = append(c.Entry.Lines, c.Entry.Lines[1], numina.JournalLine{
 				AccountID: "test-vat", AccountNumber: 6900, Amount: grossDKK, AmountDKK: grossDKK,
-				Currency: dkk, Rate: "1", VATCode: new("I25"),
+				Currency: dkk, Rate: "1", VATCode: new(c.Policy.ExpenseVAT),
 			})
 		}},
-	}
+	})
+}
+
+func checkMismatchedBookingReadbacks(
+	t *testing.T,
+	initial func() posting.Candidate,
+	tests []bookedReadbackCase,
+) {
+	t.Helper()
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			checkMismatchedBookingReadback(t, test.change)
+			checkMismatchedBookingReadback(t, initial(), test.change)
 		})
 	}
 }
 
-func checkMismatchedBookingReadback(t *testing.T, change func(*posting.Candidate)) {
+func checkMismatchedBookingReadback(
+	t *testing.T,
+	initial posting.Candidate,
+	change func(*posting.Candidate),
+) {
 	t.Helper()
 
 	ledger := fakeLedger{
-		current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil,
+		current: initial, lookups: 0, links: 0, books: 0, afterLink: nil,
 		afterBook: change, bookError: nil,
 	}
 	voucher, policy := ledger.current.Voucher, ledger.current.Policy
