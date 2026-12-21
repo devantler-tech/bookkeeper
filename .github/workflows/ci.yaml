@@ -9,7 +9,13 @@ permissions: {}
 
 jobs:
   go-validation:
-    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@c397bbc3bee9ec3fc5c87570ec957664f2a39df9 # v26.10.3
+    # GitHub can omit the native run's PR association for fork contributions.
+    if: >-
+      github.repository != 'devantler-tech/bookkeeper'
+      || github.event_name != 'pull_request'
+      || github.base_ref != github.event.repository.default_branch
+      || github.event.pull_request.head.repo.id != github.event.repository.id
+    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@ee4117a3442b9374d5ca257c5ff2fb065e98e847 # v26.13.1
     permissions:
       contents: read
       pull-requests: write # lint summaries; no branch-writing token on candidate runners
@@ -26,8 +32,20 @@ jobs:
     needs: [go-validation]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    env:
+      USE_NATIVE_GO: >-
+        ${{ github.repository == 'devantler-tech/bookkeeper'
+        && github.event_name == 'pull_request'
+        && github.base_ref == github.event.repository.default_branch
+        && github.event.pull_request.head.repo.id == github.event.repository.id }}
     steps:
       - name: Require completed Go validation
+        if: env.USE_NATIVE_GO != 'true'
         id: result
         env:
           VALIDATION_RESULT: ${{ needs.go-validation.result }}
@@ -40,3 +58,24 @@ jobs:
               exit 1
               ;;
           esac
+      - name: Checkout the native Go verifier
+        if: env.USE_NATIVE_GO == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/verify-required-go.sh
+            scripts/test-verify-required-go.sh
+          sparse-checkout-cone-mode: false
+      - name: Test the native Go verifier
+        if: env.USE_NATIVE_GO == 'true'
+        run: scripts/test-verify-required-go.sh
+      - name: Require the successful native Go workflow
+        if: env.USE_NATIVE_GO == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATION_RESULT: ${{ needs.go-validation.result }}
+        run: |
+          [[ "$VALIDATION_RESULT" == skipped ]]
+          bash scripts/verify-required-go.sh

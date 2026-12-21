@@ -41,6 +41,9 @@ exits non-zero when a mail failed, so a failed Job shows up in your cluster's al
 carry counts only, never senders, subjects, file names or mail IDs. An invoice it misses is still
 caught by Numina's own missing-voucher reminder.
 
+For help automating another workflow between systems, see
+[Devantler Tech’s integration services](https://devantler.tech/#services).
+
 ## Inputs
 
 | Value                  | Meaning                                                                                                                                                    | Default                           |
@@ -64,6 +67,10 @@ bookkeeper collect-vouchers --mail-url https://mail.example.com --mail-user you@
 For mounted settings, use `--mail-user-file` for the mailbox name and
 `--since-file` for the first collection day in `YYYY-MM-DD` format.
 Each file holds a single line. Choose one input form for each setting.
+
+Set `numina.companyId` in Helm or pass `--numina-company-id` to bind a run to the approved company
+UUID. For a sandbox run, use the test company's UUID. Bookkeeper checks the company and the exact
+`documents:write` scope of the API key before reading mail.
 
 ## What it needs
 

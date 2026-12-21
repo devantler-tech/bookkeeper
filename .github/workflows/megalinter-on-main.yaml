@@ -1,0 +1,36 @@
+---
+name: MegaLinter on main
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  verify-main:
+    name: Require protected main
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - name: Verify the protected branch
+        shell: bash
+        env:
+          SCAN_REF: ${{ github.ref }}
+          SCAN_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if [[ "$SCAN_REF" != refs/heads/main || "$SCAN_PROTECTED" != true ]]; then
+            echo '::error::MegaLinter requires a protected main branch.'
+            exit 1
+          fi
+  lint:
+    name: Lint protected main
+    needs: [verify-main]
+    permissions:
+      contents: read
+    uses: devantler-tech/.github/.github/workflows/validate-megalinter.yaml@72a148fffd129cd372e88207307ddc4515552580 # v26.21.2
+    with:
+      validate-workflow-queues: true
+      flavor: go

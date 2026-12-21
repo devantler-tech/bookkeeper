@@ -127,3 +127,7 @@ scripts/scaffold.test.sh
 
 # --- This ignore-list itself (Bookkeeper curates its own ownership) ---
 .templatesyncignore
+
+# --- Merged from the template by template sync. A "!<entry>" line keeps one entry out. ---
+scripts/scaffold-contract-helpers.sh
+.github/workflows/megalinter-on-main.yaml
