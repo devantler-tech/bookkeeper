@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -36,9 +37,12 @@ const (
 	dayLayout = "2006-01-02"
 )
 
+const numinaCompanyFlag = "numina-company-id"
+
 const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.example.com>
 	(--mail-user <user> | --mail-user-file <path>) --mail-password-file <path>
-	--numina-token-file <path> (--since <YYYY-MM-DD> | --since-file <path>) [flags]`
+	--numina-token-file <path> (--since <YYYY-MM-DD> | --since-file <path>)
+	[--numina-company-id <UUID>] [flags]`
 
 var (
 	errURLRequired      = errors.New("is required")
@@ -51,6 +55,11 @@ var (
 	errSecretUnreadable = errors.New("the file cannot be read")
 	errSecretNotOneLine = errors.New("the file must hold exactly one line")
 	errUnusableToken    = errors.New("no usable Numina API key")
+	errNuminaCompanyID  = errors.New("--numina-company-id must be a UUID")
+
+	numinaCompanyIDPattern = regexp.MustCompile(
+		"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$",
+	)
 )
 
 // options are the collect-vouchers flags.
@@ -61,6 +70,7 @@ type options struct {
 	mailPasswordFile string
 	numinaURL        string
 	numinaTokenFile  string
+	numinaCompanyID  string
 	folder           string
 	limit            int
 	sinceDay         string // calendar day supplied directly or in the file
@@ -123,6 +133,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"",
 		"file holding the Numina API key",
 	)
+	flags.StringVar(&opts.numinaCompanyID, numinaCompanyFlag, "", "expected Numina company UUID")
 	flags.StringVar(&opts.folder, "folder", "", "folder to read; empty means the inbox")
 	flags.IntVar(&opts.limit, "limit", defaultLimit, "the most mails one run reads (1-500)")
 	flags.StringVar(
@@ -147,16 +158,26 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 
 	flags.Visit(func(option *flag.Flag) { provided[option.Name] = true })
 
+	err = opts.validateFlagSelection(provided)
+	if err != nil {
+		_, _ = fmt.Fprintln(output, "refused:", err)
+	}
+
+	return opts, err
+}
+
+func (o *options) validateFlagSelection(provided map[string]bool) error {
+	if provided[numinaCompanyFlag] && !numinaCompanyIDPattern.MatchString(o.numinaCompanyID) {
+		return errNuminaCompanyID
+	}
+
 	for _, name := range []string{"mail-user", "since"} {
 		if provided[name] && provided[name+"-file"] {
-			conflict := fmt.Errorf("--%s and --%s-file %w", name, name, errSettingConflict)
-			_, _ = fmt.Fprintln(output, "refused:", conflict)
-
-			return opts, conflict
+			return fmt.Errorf("--%s and --%s-file %w", name, name, errSettingConflict)
 		}
 	}
 
-	return opts, nil
+	return nil
 }
 
 // validate resolves file-backed settings and checks the collection inputs before
@@ -244,8 +265,17 @@ func collectVouchers(
 	httpClient *http.Client,
 	log *slog.Logger,
 ) int {
-	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	inbox := numina.New(opts.numinaURL, creds.numinaToken, httpClient)
+	if opts.numinaCompanyID != "" {
+		err := inbox.VerifyUploadCompany(ctx, opts.numinaCompanyID)
+		if err != nil {
+			log.Error("run stopped before reading mail", "error", err.Error())
+
+			return 1
+		}
+	}
+
+	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
 	opt := vouchers.Options{Folder: opts.folder, Limit: opts.limit, Since: opts.since}
 
 	sum, err := vouchers.Collect(ctx, box, inbox, opt, log)

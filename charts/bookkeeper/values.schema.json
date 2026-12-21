@@ -64,6 +64,10 @@
         "url": {
           "type": "string",
           "pattern": "^https://"
+        },
+        "companyId": {
+          "type": "string",
+          "pattern": "^([0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})?$"
         }
       }
     },

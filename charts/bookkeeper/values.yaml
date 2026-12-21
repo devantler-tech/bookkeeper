@@ -18,6 +18,7 @@ mail:
 
 numina:
   url: https://api.numina.app
+  companyId: "" # require this company UUID and exact upload-only API key scope when set
 
 limit: 100
 
