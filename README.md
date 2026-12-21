@@ -89,10 +89,10 @@ Set `posting.mode=preview` and `posting.existingSecretName` to an existing Secre
 `posting-policy.json` and `numina-ledger-key`. Both modes upload recognized vouchers into Numina's
 voucher inbox for matching. Preview reports eligibility. Posting also links vouchers and books
 ready drafts. Both modes require that the owner's shared account be read-only and expose just the
-receipt folder. Use `posting.mode=disabled` for the regular upload-only collector. When posting or
-preview is configured, the upload key also needs `setup:read` so Bookkeeper can bind both API keys
-to the configured company. The separate ledger key reads the company, transactions, journal,
-attachments and accounting years. Use draft-update and booking rights only for `posting.mode=post`.
+receipt folder. Use `posting.mode=disabled` for the regular upload-only collector. Keep the upload
+key limited to `documents:write`. Bookkeeper verifies its company through the key's identity
+endpoint. The separate ledger key reads the company, transactions, journal, attachments and
+accounting years. Use draft-update and booking rights only for `posting.mode=post`.
 
 The policy identifies the Numina company, the verified mail folder, the first day eligible for
 posting, and the known supplier's accounting treatment. This synthetic example shows the shape.

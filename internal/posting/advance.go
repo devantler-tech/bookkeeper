@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"math/big"
 
 	"github.com/devantler-tech/bookkeeper/internal/numina"
 )
@@ -47,9 +47,10 @@ func Advance(
 	}
 
 	action := NextAction(current)
+	_, _, confirmed := confirmedBookedPayment(current)
 
 	switch {
-	case posted(current):
+	case confirmed:
 		return AlreadyPosted, nil
 	case action == Attach:
 		return attachThenBook(ctx, ledger, current)
@@ -96,7 +97,7 @@ func bookAndConfirm(ctx context.Context, ledger Ledger, before Candidate) (Outco
 		return Deferred, nil
 	case readErr != nil:
 		return Deferred, fmt.Errorf("confirm Numina posting: %w", readErr)
-	case sameRecords(before, after) && posted(after) && matchesBookedJournal(before, after):
+	case sameRecords(before, after) && matchesBookedJournal(before, after):
 		return Posted, nil
 	case writeErr != nil:
 		return Deferred, fmt.Errorf("book Numina draft: %w", writeErr)
@@ -114,30 +115,96 @@ func matchesBookedJournal(before, after Candidate) bool {
 		return false
 	}
 
-	return matchesBookedLines(before, after)
+	bookedExpense, bookedCredit, ok := confirmedBookedPayment(after)
+	expense, credit := paymentLines(before.Entry, before.Bank.LedgerAccountNumber)
+	bankAmount, amountOK := minorUnits(before.Bank.Amount)
+
+	return ok && amountOK && bookedExpense.AccountNumber == expense.AccountNumber &&
+		bookedCredit.AccountID == credit.AccountID && lineMatches(bookedCredit, bankAmount, localCurrency, "")
 }
 
-// Booking splits VAT into separate ledger lines. The expense and bank accounts
-// remain identifiable, and the bank credit still has the full payment amount.
-func matchesBookedLines(before, after Candidate) bool {
-	bankCredit, beforeOK := minorUnits(before.Bank.Amount)
-	confirmedCredit, afterOK := minorUnits(after.Bank.Amount)
+func bookedPaymentLines(current Candidate) (numina.JournalLine, numina.JournalLine, bool) {
+	lines := current.Entry.Lines
+	expense, expenseOK := uniqueBookedLine(lines, func(line numina.JournalLine) bool {
+		return line.AccountID == current.Policy.ExpenseAccount
+	})
+	credit, creditOK := uniqueBookedLine(lines, func(line numina.JournalLine) bool {
+		return line.AccountNumber == current.Bank.LedgerAccountNumber
+	})
+	bankAmount, amountOK := minorUnits(current.Bank.Amount)
+	valid := expenseOK && creditOK && amountOK && expense.AccountID != credit.AccountID &&
+		lineMatches(credit, bankAmount, localCurrency, "") &&
+		bookedExpenseMatches(expense, current.Voucher, current.Policy) &&
+		(current.Policy.ExpenseVAT != "" || len(lines) == draftPaymentLines) && balancedBookedLines(lines)
 
-	if !beforeOK || !afterOK || confirmedCredit != bankCredit {
-		return false
+	return expense, credit, valid
+}
+
+func uniqueBookedLine(
+	lines []numina.JournalLine, matches func(numina.JournalLine) bool,
+) (numina.JournalLine, bool) {
+	var match numina.JournalLine
+
+	for _, line := range lines {
+		if !matches(line) {
+			continue
+		}
+
+		if match.AccountID != "" || line.AccountID == "" {
+			return match, false
+		}
+
+		match = line
 	}
 
-	expense, credit := paymentLines(before.Entry, before.Bank.LedgerAccountNumber)
-	matchesExpense := slices.ContainsFunc(after.Entry.Lines, func(line numina.JournalLine) bool {
-		return line.AccountID == expense.AccountID && line.AccountNumber == expense.AccountNumber &&
-			line.Currency == expense.Currency
-	})
-	matchesCredit := slices.ContainsFunc(after.Entry.Lines, func(line numina.JournalLine) bool {
-		return line.AccountID == credit.AccountID && line.AccountNumber == credit.AccountNumber &&
-			lineMatches(line, bankCredit, localCurrency, "") && localRate(line.Rate)
-	})
+	return match, match.AccountID != ""
+}
 
-	return matchesExpense && matchesCredit
+// Numina reports the posted DKK value for each ledger line, including VAT splits.
+func balancedBookedLines(lines []numina.JournalLine) bool {
+	var balance big.Int
+
+	for _, line := range lines {
+		dkk, valid := bookedLineDKK(line)
+		if !valid {
+			return false
+		}
+
+		balance.Add(&balance, big.NewInt(dkk))
+	}
+
+	return balance.Sign() == 0
+}
+
+func bookedLineDKK(line numina.JournalLine) (int64, bool) {
+	dkk, dkkOK := minorUnits(line.AmountDKK)
+
+	original, amountOK := minorUnits(line.Amount)
+	if !dkkOK || !amountOK || line.AccountID == "" || line.AccountNumber <= 0 {
+		return 0, false
+	}
+
+	if line.Currency == localCurrency {
+		return dkk, dkk == original && localRate(line.Rate)
+	}
+
+	return dkk, validBookedForeignAmount(line, original, dkk)
+}
+
+func validBookedForeignAmount(line numina.JournalLine, original, dkk int64) bool {
+	rate, rateOK := decimal(line.Rate)
+	signOK := dkk == 0 || (original != 0 && (dkk > 0) == (original > 0))
+
+	return knownVoucherCurrency(line.Currency) && rateOK && rate.Sign() > 0 && signOK
+}
+
+func bookedExpenseMatches(line numina.JournalLine, voucher Voucher, policy SupplierPolicy) bool {
+	dkk, dkkOK := minorUnits(line.AmountDKK)
+	amount, ok := minorUnits(line.Amount)
+
+	return dkkOK && dkk > 0 && ok && line.Currency == voucher.Currency && amount > 0 &&
+		amount <= voucher.AmountMinor &&
+		(policy.ExpenseVAT != "" || (amount == voucher.AmountMinor && vatMatches(line, "")))
 }
 
 func sameRecords(before, after Candidate) bool {
@@ -145,18 +212,31 @@ func sameRecords(before, after Candidate) bool {
 		before.Entry.ID == after.Entry.ID && before.Attachment.ID == after.Attachment.ID
 }
 
-func posted(current Candidate) bool {
+func confirmedBookedPayment(current Candidate) (numina.JournalLine, numina.JournalLine, bool) {
+	var unconfirmed numina.JournalLine
+
 	entry, bank, attachment := current.Entry, current.Bank, current.Attachment
-	if !current.UniqueMatch || entry.ID == "" || entry.State != "booked" ||
+	if !current.UniqueMatch || !bookedEntryMatches(current) ||
 		bank.State != "reconciled" || !postedBankLink(current) {
-		return false
+		return unconfirmed, unconfirmed, false
 	}
 
 	verifiedVoucher := attachment.ID == current.Voucher.AttachmentID &&
 		attachment.ContentSHA256 == current.Voucher.SHA256
 
-	return attachmentAction(entry, attachment) == Book && verifiedVoucher &&
-		attachment.BookedAccountingYear != ""
+	if attachmentAction(entry, attachment) != Book || !verifiedVoucher ||
+		attachment.BookedAccountingYear == "" {
+		return unconfirmed, unconfirmed, false
+	}
+
+	return bookedPaymentLines(current)
+}
+
+func bookedEntryMatches(current Candidate) bool {
+	entry := current.Entry
+
+	return entry.ID != "" && entry.State == "booked" && entry.Date == current.Bank.Date &&
+		entry.ContactID != "" && entry.ContactID == current.Policy.ContactID && entry.InvoiceID == ""
 }
 
 func postedBankLink(current Candidate) bool {

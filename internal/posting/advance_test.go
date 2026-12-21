@@ -172,14 +172,103 @@ func TestAdvanceConfirmsBookingAfterVATSplit(t *testing.T) {
 		current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil, bookError: nil,
 		afterBook: func(current *posting.Candidate) {
 			current.Entry.Lines[0].Amount = "98.75"
+			current.Entry.Lines[0].AmountDKK = "98.75"
 			vat := numina.JournalLine{
-				AccountID: "test-vat", AccountNumber: 6900, Amount: "24.69",
+				AccountID: "test-vat", AccountNumber: 6900, Amount: "24.69", AmountDKK: "24.69",
 				Currency: dkk, Rate: "1", VATCode: new("I25"),
 			}
 			current.Entry.Lines = append([]numina.JournalLine{vat}, current.Entry.Lines...)
 		},
 	}
 	advanceAndCheck(t, &ledger, posting.Posted, 1)
+}
+
+func TestAdvanceConfirmsForeignBookingWithBalancedVATEntries(t *testing.T) {
+	t.Parallel()
+
+	ledger := fakeLedger{
+		current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil, bookError: nil,
+		afterBook: func(current *posting.Candidate) {
+			current.Entry.Lines[0].AmountDKK = grossDKK
+			current.Entry.Lines = append(current.Entry.Lines,
+				numina.JournalLine{
+					AccountID: "test-vat-input", AccountNumber: 6900,
+					Amount: "30.86", AmountDKK: "30.86", Currency: dkk, Rate: "1", VATCode: nil,
+				},
+				numina.JournalLine{
+					AccountID: "test-vat-output", AccountNumber: 6901,
+					Amount: "-30.86", AmountDKK: "-30.86", Currency: dkk, Rate: "1", VATCode: nil,
+				},
+			)
+		},
+	}
+	ledger.current.Voucher.Currency = usd
+	ledger.current.Voucher.AmountMinor = 2000
+	ledger.current.Entry.Lines[0].Amount = "20.00"
+	ledger.current.Entry.Lines[0].Currency = usd
+	ledger.current.Entry.Lines[0].Rate = "6.172"
+
+	advanceAndCheck(t, &ledger, posting.Posted, 1)
+	advanceAndCheck(t, &ledger, posting.AlreadyPosted, 1)
+}
+
+func TestAdvanceLeavesInvalidPostedAmountsForReview(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		change func(*posting.Candidate)
+	}{
+		{"unbalanced ledger", func(c *posting.Candidate) {
+			c.Entry.Lines[0].Amount = "0.01"
+			c.Entry.Lines[0].AmountDKK = "0.01"
+		}},
+		{"missing DKK readback", func(c *posting.Candidate) {
+			c.Entry.Lines[0].AmountDKK = ""
+		}},
+		{"inconsistent DKK bank line", func(c *posting.Candidate) {
+			c.Entry.Lines[1].AmountDKK = "-123.45"
+		}},
+		{"duplicate bank credit in a balanced ledger", func(c *posting.Candidate) {
+			c.Entry.Lines = append(c.Entry.Lines, c.Entry.Lines[1], numina.JournalLine{
+				AccountID: "test-vat", AccountNumber: 6900, Amount: grossDKK, AmountDKK: grossDKK,
+				Currency: dkk, Rate: "1", VATCode: new("I25"),
+			})
+		}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			ledger := fakeLedger{
+				current: candidate(), lookups: 0, links: 0, books: 0, afterLink: nil,
+				afterBook: test.change, bookError: nil,
+			}
+			voucher, policy := ledger.current.Voucher, ledger.current.Policy
+
+			got, err := posting.Advance(t.Context(), &ledger, voucher, policy)
+			if err == nil || got != posting.Deferred || ledger.books != 1 {
+				t.Fatalf(
+					"first Advance() = %v, %v, books %d; want one write and an unconfirmed outcome",
+					got,
+					err,
+					ledger.books,
+				)
+			}
+
+			got, err = posting.Advance(t.Context(), &ledger, voucher, policy)
+			if err != nil || got != posting.Deferred || ledger.links != 1 || ledger.books != 1 {
+				t.Fatalf(
+					"repeat Advance() = %v, %v, links %d, books %d; want review without another write",
+					got,
+					err,
+					ledger.links,
+					ledger.books,
+				)
+			}
+		})
+	}
 }
 
 func TestAdvanceDefersWhenNuminaRefusesAStaleBookingRevision(t *testing.T) {
@@ -257,8 +346,13 @@ func (ledger *fakeLedger) Book(_ context.Context, entry numina.JournalEntry) err
 	ledger.current.Bank.JournalEntries[0].State = booked
 	ledger.current.Attachment.BookedAccountingYear = "2026"
 
+	ledger.current.Entry.Lines = slices.Clone(ledger.current.Entry.Lines)
+	for i := range ledger.current.Entry.Lines {
+		line := &ledger.current.Entry.Lines[i]
+		line.AmountDKK = line.Amount
+	}
+
 	if ledger.afterBook != nil {
-		ledger.current.Entry.Lines = slices.Clone(ledger.current.Entry.Lines)
 		ledger.afterBook(&ledger.current)
 	}
 

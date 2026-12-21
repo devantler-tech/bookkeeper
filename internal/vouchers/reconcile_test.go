@@ -369,6 +369,7 @@ const (
 	otherSender      = "receipts@other.example"
 	syntheticRef     = "TEST-REF-73"
 	postingCurrency  = "DKK"
+	postingCredit    = "-98.00"
 	bookedState      = "booked"
 	supplierFolderID = "supplier"
 )
@@ -566,7 +567,7 @@ func testPostingCandidate(
 			AccountID:           policy.BankAccountID,
 			LedgerAccountNumber: 55000,
 			Date:                paymentDay,
-			Amount:              "-98.00",
+			Amount:              postingCredit,
 			Currency:            postingCurrency,
 			Counterparty:        policy.Counterparty,
 			PaymentReference:    syntheticRef,
@@ -599,6 +600,7 @@ func testPostingLines(expenseAccount string) []numina.JournalLine {
 			AccountNumber: 3600,
 			VATCode:       nil,
 			Amount:        "98.00",
+			AmountDKK:     "98.00",
 			Currency:      postingCurrency,
 			Rate:          "1",
 		},
@@ -606,7 +608,8 @@ func testPostingLines(expenseAccount string) []numina.JournalLine {
 			AccountID:     "test-ledger-bank",
 			AccountNumber: 55000,
 			VATCode:       nil,
-			Amount:        "-98.00",
+			Amount:        postingCredit,
+			AmountDKK:     postingCredit,
 			Currency:      postingCurrency,
 			Rate:          "1",
 		},

@@ -19,6 +19,8 @@ const (
 	paymentRef   = "SYNTHETIC-4812"
 	counterparty = "Synthetic Vendor"
 	dkk          = "DKK"
+	usd          = "USD"
+	grossDKK     = "123.44"
 	bankCredit   = "-123.44"
 	booked       = "booked"
 	draftState   = "draft"
@@ -180,7 +182,7 @@ func useForeignCurrency(candidate *posting.Candidate) {
 	const converted = "-679.12"
 
 	candidate.Policy.MaxAmountMinor = 100_000
-	candidate.Voucher.Currency = "USD"
+	candidate.Voucher.Currency = usd
 	candidate.Voucher.AmountMinor = 10_000
 	candidate.Bank.Amount = converted
 	candidate.Entry.Lines[0].Currency = candidate.Voucher.Currency
@@ -274,7 +276,8 @@ func fixtureJournal() numina.JournalEntry {
 				AccountID:     expense,
 				AccountNumber: 3600,
 				VATCode:       new("I25"),
-				Amount:        "123.44",
+				Amount:        grossDKK,
+				AmountDKK:     grossDKK,
 				Currency:      dkk,
 				Rate:          "1",
 			},
@@ -283,6 +286,7 @@ func fixtureJournal() numina.JournalEntry {
 				AccountNumber: 55000,
 				VATCode:       nil,
 				Amount:        bankCredit,
+				AmountDKK:     bankCredit,
 				Currency:      dkk,
 				Rate:          "1",
 			},

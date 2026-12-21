@@ -46,6 +46,7 @@ type JournalLine struct {
 	AccountID     string      `json:"account_id"`
 	AccountNumber int         `json:"account_number"`
 	Amount        json.Number `json:"amount"`
+	AmountDKK     json.Number `json:"amount_dkk"`
 	Currency      string      `json:"currency_code"`
 	Rate          json.Number `json:"currency_rate"`
 	VATCode       *string     `json:"vat_code"`
