@@ -25,6 +25,12 @@ builds:
 archives:
   - formats:
       - tar.gz
+    # The Go standard library is the only open-source code in the program.
+    files:
+      - LICENSE
+      - README.md
+      - src: kodata/licenses/GO-LICENSE
+        strip_parent: true
 
 checksum:
   name_template: "{{ .ProjectName }}_{{ .Version }}_checksums.txt"
