@@ -2,7 +2,7 @@ name: 🔄 Template Sync
 
 on:
   schedule:
-    - cron: "0 6 * * 1" # weekly, Monday 06:00 UTC
+    - cron: "17 6 * * 1" # weekly, Monday 06:17 UTC
   workflow_dispatch:
 
 permissions: {}
