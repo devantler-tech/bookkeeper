@@ -12,6 +12,7 @@
     "golines",
     "goreleaser",
     "gostd",
+    "kodata",
     "megalinter",
     "swaggo",
     "testutils",
