@@ -1,0 +1,94 @@
+{{- if .Values.stripe.enabled }}
+{{- $name := printf "%s-stripe" (include "bookkeeper.fullname" . | trunc 45 | trimSuffix "-") }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "bookkeeper.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.stripe.schedule | quote }}
+  {{- with .Values.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  suspend: {{ .Values.stripe.suspend }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            {{- include "bookkeeper.labels" . | nindent 12 }}
+            {{- with .Values.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.podAnnotations }}
+          annotations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "bookkeeper.fullname" . }}
+          automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: bookkeeper
+              image: {{ include "bookkeeper.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args:
+                - sync-stripe
+                - --stripe-key-file=/run/secrets/bookkeeper/stripe-key
+                - --live={{ .Values.stripe.live }}
+                - {{ printf "--numina-url=%s" .Values.numina.url | quote }}
+                - --numina-token-file=/run/secrets/bookkeeper/numina-api-key
+                - {{ printf "--numina-company-id=%s" (required "numina.companyId is required with stripe.enabled" .Values.numina.companyId) | quote }}
+                - {{ printf "--since=%s" (required "stripe.since is required with stripe.enabled" .Values.stripe.since) | quote }}
+                - --balance-account={{ int .Values.stripe.accounts.balance }}
+                - --fee-account={{ int .Values.stripe.accounts.fees }}
+                - --sales-account={{ int .Values.stripe.accounts.sales }}
+                - --eu-sales-account={{ int .Values.stripe.accounts.euSales }}
+                - {{ printf "--sales-tax-rate=%s" (required "stripe.salesTaxRate is required with stripe.enabled" .Values.stripe.salesTaxRate) | quote }}
+                - {{ printf "--sales-vat-code=%s" .Values.stripe.vatCodes.sales | quote }}
+                - {{ printf "--eu-sales-vat-code=%s" .Values.stripe.vatCodes.euSales | quote }}
+                - {{ printf "--service-fee-vat-code=%s" .Values.stripe.vatCodes.serviceFees | quote }}
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: secrets
+                  mountPath: /run/secrets/bookkeeper
+                  readOnly: true
+          volumes:
+            - name: secrets
+              secret:
+                secretName: {{ required "stripe.existingSecret.name is required with stripe.enabled" .Values.stripe.existingSecret.name }}
+                defaultMode: 0400
+                items:
+                  - key: {{ .Values.stripe.existingSecret.stripeKeyKey }}
+                    path: stripe-key
+                  - key: {{ .Values.stripe.existingSecret.numinaApiKeyKey }}
+                    path: numina-api-key
+          {{- with .Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

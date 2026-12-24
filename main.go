@@ -1,5 +1,6 @@
 // Command bookkeeper keeps a Numina company's books moving without AI tokens. Its
-// collect-vouchers command sends supplier invoices from a JMAP mailbox to Numina's inbox.
+// collect-vouchers command sends supplier invoices from a JMAP mailbox to Numina's inbox, and
+// sync-stripe drafts the journal entries for payments taken through Stripe.
 package main
 
 import (
@@ -42,7 +43,12 @@ const numinaCompanyFlag = "numina-company-id"
 const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.example.com>
 	(--mail-user <user> | --mail-user-file <path>) --mail-password-file <path>
 	--numina-token-file <path> (--since <YYYY-MM-DD> | --since-file <path>)
-	[--numina-company-id <UUID>] [flags]`
+	[--numina-company-id <UUID>] [flags]
+
+Usage: bookkeeper sync-stripe --stripe-key-file <path> [--live]
+	--numina-token-file <path> --numina-company-id <UUID> --since <YYYY-MM-DD>
+	--balance-account <n> --fee-account <n> --sales-account <n> --eu-sales-account <n>
+	--sales-tax-rate <txr_...> [flags]`
 
 var (
 	errURLRequired      = errors.New("is required")
@@ -86,6 +92,10 @@ type credentials struct {
 
 func run(ctx context.Context, args []string, output io.Writer, httpClient *http.Client) int {
 	log := slog.New(slog.NewJSONHandler(output, nil))
+	if len(args) > 0 && args[0] == syncStripe {
+		return runStripeSync(ctx, args[1:], output, httpClient, log)
+	}
+
 	if len(args) == 0 || args[0] != "collect-vouchers" {
 		_, _ = fmt.Fprintln(output, usage)
 
@@ -126,14 +136,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"",
 		"file holding the mail account's password",
 	)
-	flags.StringVar(&opts.numinaURL, "numina-url", numina.DefaultBaseURL, "Numina API base URL")
-	flags.StringVar(
-		&opts.numinaTokenFile,
-		"numina-token-file",
-		"",
-		"file holding the Numina API key",
-	)
-	flags.StringVar(&opts.numinaCompanyID, numinaCompanyFlag, "", "expected Numina company UUID")
+	numinaFlags(flags, &opts.numinaURL, &opts.numinaTokenFile, &opts.numinaCompanyID)
 	flags.StringVar(&opts.folder, "folder", "", "folder to read; empty means the inbox")
 	flags.IntVar(&opts.limit, "limit", defaultLimit, "the most mails one run reads (1-500)")
 	flags.StringVar(
@@ -164,6 +167,13 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 	}
 
 	return opts, err
+}
+
+// numinaFlags adds the settings both commands use to reach the books.
+func numinaFlags(flags *flag.FlagSet, address, tokenFile, companyID *string) {
+	flags.StringVar(address, "numina-url", numina.DefaultBaseURL, "Numina API base URL")
+	flags.StringVar(tokenFile, "numina-token-file", "", "file holding the Numina API key")
+	flags.StringVar(companyID, numinaCompanyFlag, "", "expected Numina company UUID")
 }
 
 func (o *options) validateFlagSelection(provided map[string]bool) error {
@@ -323,7 +333,7 @@ func readSecret(path string) (string, error) {
 		return "", errNoSecretFile
 	}
 
-	file, err := os.Open(filepath.Clean(path))
+	file, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return "", errSecretUnreadable
 	}

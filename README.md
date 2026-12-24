@@ -3,7 +3,8 @@
 `bookkeeper` sends supplier invoices from your mailbox to [Numina](https://numina.app), a registered
 Danish bookkeeping system, so the books get their vouchers without anyone forwarding mail. It reads
 the mailbox your suppliers already send to and uses no AI: every decision is a fixed rule. Numina's
-own AI then matches each voucher to its bank line.
+own AI then matches each voucher to its bank line. It can also draft the entries for payments you
+take through Stripe, see [Book Stripe payments](#book-stripe-payments).
 
 ## Install with Helm
 
@@ -69,6 +70,57 @@ Each file holds a single line. Choose one input form for each setting.
 Set `numina.companyId` in Helm or pass `--numina-company-id` to bind a run to the approved company
 UUID. For a sandbox run, use the test company's UUID. Bookkeeper checks the company and the exact
 `documents:write` scope of the API key before reading mail.
+
+## Book Stripe payments
+
+`sync-stripe` drafts the journal entries for card payments taken through Stripe. Each movement on
+the Stripe balance becomes one draft in Numina, which you book there yourself:
+
+| Stripe            | Draft in Numina                                                                                                 |
+|-------------------|-----------------------------------------------------------------------------------------------------------------|
+| Payment           | The sale with its VAT, the fee, and the rest on the Stripe balance account. Stripe's invoice PDF is attached.   |
+| Refund            | The same sale reversed. Add the credit note yourself.                                                           |
+| Payout            | A transfer from the Stripe balance account to the bank, tied to its bank line. It waits until that line exists. |
+| Stripe's own fees | A fee with the VAT code you set in `stripe.vatCodes.serviceFees`.                                               |
+
+**VAT is read from the Stripe invoice, never guessed.** The tax rate you name in `salesTaxRate` is a
+Danish sale. No VAT is an EU sale only when the invoice says reverse charge, has a VAT number from
+another EU country, and a Numina contact has that number. A payment is counted under `review` and
+never drafted when it fits neither, is not in DKK, does not match its invoice, or has an invoice from
+another month. So are disputes and anything else the rules do not know. Book those yourself in Numina.
+
+A run looks 35 days back and drafts each movement once. **Correct a draft instead of deleting it:**
+Numina forgets a deleted draft, so the next run drafts it again.
+
+A run fails when something failed, and for 7 days when a movement needs review, so your cluster's
+alerting shows it. The days count from the movement, or for a payout that never reaches the bank from
+the end of its 7-day wait. The run cannot see that you booked the item yourself, so it keeps failing
+until the days are over. After that it only logs a warning. Its logs carry counts only.
+
+It is off by default. Turn it on with its own Secret and your account numbers:
+
+```yaml
+numina:
+  companyId: 00000000-0000-0000-0000-000000000000
+stripe:
+  enabled: true
+  live: true
+  since: "2027-01-01"
+  accounts: { balance: 5800, fees: 3000, sales: 1010, euSales: 1026 }
+  salesTaxRate: txr_danish
+  existingSecret:
+    name: bookkeeper-stripe
+```
+
+The Secret holds two keys, both as narrow as they can be:
+
+- `stripe-key`: a restricted Stripe key that can only read balance transactions, charges and
+  refunds, payouts, and invoices.
+- `numina-api-key`: a Numina API key with exactly `bank:read`, `contacts:read`, `journal:read` and
+  `journal:write`. A key with any other permission, such as booking, is refused.
+
+Let only one program book a Stripe account. Turn off Numina's own Stripe integration first if you
+use it, or every sale is booked twice.
 
 ## What it needs
 
