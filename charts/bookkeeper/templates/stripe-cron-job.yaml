@@ -57,6 +57,7 @@ spec:
                 - --fee-account={{ int .Values.stripe.accounts.fees }}
                 - --sales-account={{ int .Values.stripe.accounts.sales }}
                 - --eu-sales-account={{ int .Values.stripe.accounts.euSales }}
+                - {{ printf "--sales-tax-rate=%s" (required "stripe.salesTaxRate is required with stripe.enabled" .Values.stripe.salesTaxRate) | quote }}
                 - {{ printf "--sales-vat-code=%s" .Values.stripe.vatCodes.sales | quote }}
                 - {{ printf "--eu-sales-vat-code=%s" .Values.stripe.vatCodes.euSales | quote }}
                 - {{ printf "--service-fee-vat-code=%s" .Values.stripe.vatCodes.serviceFees | quote }}

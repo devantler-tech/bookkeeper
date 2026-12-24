@@ -83,15 +83,16 @@ the Stripe balance becomes one draft in Numina, which you book there yourself:
 | Payout               | A transfer from the Stripe balance account to the bank, tied to its bank line. It waits until that line exists. |
 | Stripe's own fees    | A fee with the VAT code you set in `stripe.vatCodes.serviceFees`.                                               |
 
-**VAT is read from the Stripe invoice, never guessed.** 25% VAT is a Danish sale. No VAT is an EU
-sale only when the invoice says reverse charge, has a VAT number from another EU country, and a
-Numina contact has that number. A payment that fits neither, is not in DKK, has no invoice or does
-not match its invoice is counted under `review` and never drafted. So are disputes and anything else
-the rules do not know. Book those yourself in Numina.
+**VAT is read from the Stripe invoice, never guessed.** The tax rate you name in `salesTaxRate` is a
+Danish sale. No VAT is an EU sale only when the invoice says reverse charge, has a VAT number from
+another EU country, and a Numina contact has that number. A payment is counted under `review` and
+never drafted when it fits neither, is not in DKK, does not match its invoice, or has an invoice from
+another month. So are disputes and anything else the rules do not know. Book those yourself in Numina.
 
-A run looks 35 days back and never drafts a movement twice, also when you deleted the draft. It
-fails when something failed or when a new item needs review, so your cluster's alerting shows it.
-Its logs carry counts only.
+A run looks 35 days back and drafts each movement once. **Correct a draft instead of deleting it:**
+Numina forgets a deleted draft, so the next run drafts it again. A run fails when something failed,
+and for the first 7 days of a movement that needs review, so your cluster's alerting shows it. After
+that it only logs a warning. Its logs carry counts only.
 
 It is off by default. Turn it on with its own Secret and your account numbers:
 
@@ -103,6 +104,7 @@ stripe:
   live: true
   since: "2027-01-01"
   accounts: { balance: 5800, fees: 3000, sales: 1010, euSales: 1026 }
+  salesTaxRate: txr_danish
   existingSecret:
     name: bookkeeper-stripe
 ```

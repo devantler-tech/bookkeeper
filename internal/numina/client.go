@@ -57,15 +57,15 @@ type Client struct {
 	sleep func(ctx context.Context, wait time.Duration) error
 }
 
-// request is one call to Numina. A key makes Numina answer a repeated request with the first result.
+// request is one call to Numina.
 type request struct {
-	method, path, contentType, key string
-	body                           []byte
+	method, path, contentType string
+	body                      []byte
 }
 
 // get is a request that only reads.
 func get(path string) request {
-	return request{method: http.MethodGet, path: path, contentType: "", key: "", body: nil}
+	return request{method: http.MethodGet, path: path, contentType: "", body: nil}
 }
 
 // answer is the part of one HTTP answer the client needs.
@@ -101,7 +101,6 @@ func (c *Client) UploadToInbox(
 		method:      http.MethodPost,
 		path:        "/v1/attachments",
 		contentType: formType,
-		key:         "",
 		body:        body,
 	})
 	if err != nil {
@@ -149,10 +148,6 @@ func (c *Client) once(ctx context.Context, call request) (answer, error) {
 
 	if call.contentType != "" {
 		req.Header.Set("Content-Type", call.contentType)
-	}
-
-	if call.key != "" {
-		req.Header.Set("Idempotency-Key", call.key)
 	}
 
 	resp, err := c.http.Do(req)

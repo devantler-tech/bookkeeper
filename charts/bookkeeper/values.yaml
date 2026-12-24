@@ -46,6 +46,7 @@ stripe:
     fees: 0
     sales: 0 # sales with Danish VAT
     euSales: 0 # services sold to EU companies with reverse charge
+  salesTaxRate: "" # ID of the Stripe tax rate for 25% Danish VAT (txr_...)
   vatCodes:
     sales: U25
     euSales: UEUY

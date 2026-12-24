@@ -10,5 +10,6 @@ stripe:
   enabled: true
   since: "2027-01-01"
   accounts: { balance: 5800, fees: 3000, sales: 1010, euSales: 1026 }
+  salesTaxRate: txr_danish
   existingSecret:
     name: bookkeeper-stripe

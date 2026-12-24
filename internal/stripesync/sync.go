@@ -20,13 +20,13 @@ const (
 	lookback = 35 * day
 	// payoutWait is how long after its arrival day a payout may take to reach the bank feed.
 	payoutWait = 7 * day
-	// alertFor is how long a new review item fails the run, so it raises an alert once or twice
-	// and not for the whole lookback.
-	alertFor = 2 * day
+	// alertFor is how long a review item fails the run. It is counted from the movement, because
+	// nothing remembers earlier runs, so it is long enough for a few days without any.
+	alertFor = 7 * day
 
 	vatShare    = 5 // 25% on top is one fifth of the total
 	draftState  = "draft"
-	danishStart = "DK"
+	monthLayout = "2006-01"
 )
 
 // errWaiting reports a movement that a later run can handle.
@@ -65,6 +65,7 @@ type Accounts struct {
 	EUSales int
 
 	SalesVAT   string // 25% sales VAT
+	SalesRate  string // the ID of the Stripe tax rate that is 25% Danish VAT
 	EUSalesVAT string // services sold with reverse charge in the EU
 	FeeVAT     string // Stripe's own services; empty leaves them for review
 }
@@ -165,7 +166,8 @@ func (r run) one(ctx context.Context, movement stripe.Movement) (bool, error) {
 	}
 
 	if found {
-		// An earlier run may have stopped between the draft and its document.
+		// An earlier run may have stopped between the draft and its document. A booked entry
+		// someone deleted is also found here, and is left alone.
 		if movement.Kind == stripe.Charge && held.State == draftState && !held.HasDocument {
 			return false, r.attach(ctx, held.ID, movement)
 		}
@@ -252,7 +254,7 @@ func (r run) sale(ctx context.Context, movement stripe.Movement) (numina.Entry, 
 	}
 
 	account, code, ok := r.saleRule(invoice, contact)
-	if !ok || !matchesInvoice(movement, invoice) {
+	if !ok || !matchesInvoice(movement, invoice) || !r.sameMonth(movement, invoice) {
 		return numina.Entry{}, review
 	}
 
@@ -284,20 +286,40 @@ func (r run) sale(ctx context.Context, movement stripe.Movement) (numina.Entry, 
 func (r run) saleRule(invoice stripe.Invoice, contact string) (int, string, bool) {
 	accounts := r.opt.Accounts
 
-	// Stripe rounds the VAT to whole øre, so a fifth of the total may be off by one.
-	off := invoice.Total - vatShare*invoice.Tax
-	if !invoice.ReverseCharge && invoice.Tax > 0 && off >= -vatShare && off <= vatShare {
+	if invoice.TaxRate == accounts.SalesRate && !invoice.ReverseCharge && hasFullVAT(invoice) {
 		return accounts.Sales, accounts.SalesVAT, true
 	}
 
 	// The monthly EU sales list needs the buyer's VAT number, which Numina reads from the contact.
-	abroad := invoice.VATNumber != "" &&
-		!strings.HasPrefix(strings.ToUpper(invoice.VATNumber), danishStart)
-	if invoice.ReverseCharge && invoice.Tax == 0 && abroad && contact != "" {
+	if invoice.ReverseCharge && invoice.Tax == 0 && abroad(invoice.VATNumber) && contact != "" {
 		return accounts.EUSales, accounts.EUSalesVAT, true
 	}
 
 	return 0, "", false
+}
+
+// hasFullVAT reports 25% VAT on the whole invoice. Stripe rounds the VAT to whole øre, so a fifth
+// of the total may be off by one.
+func hasFullVAT(invoice stripe.Invoice) bool {
+	off := invoice.Total - vatShare*invoice.Tax
+
+	return invoice.Tax > 0 && off >= -vatShare && off <= vatShare
+}
+
+// abroad reports a VAT number from another EU country. Northern Ireland (XI) is only in the EU's
+// VAT area for goods.
+func abroad(vatNumber string) bool {
+	number := strings.ToUpper(vatNumber)
+
+	return number != "" && !strings.HasPrefix(number, "DK") && !strings.HasPrefix(number, "XI")
+}
+
+// sameMonth reports that a payment and its invoice fall in one month. If they do not, the VAT may
+// belong to an earlier VAT period than the payment. A refund is always booked on its own day.
+func (r run) sameMonth(movement stripe.Movement, invoice stripe.Invoice) bool {
+	return movement.Kind == stripe.Refund ||
+		movement.Created.In(r.opt.Zone).Format(monthLayout) ==
+			invoice.Issued.In(r.opt.Zone).Format(monthLayout)
 }
 
 func matchesInvoice(movement stripe.Movement, invoice stripe.Invoice) bool {
@@ -316,7 +338,7 @@ func matchesInvoice(movement stripe.Movement, invoice stripe.Invoice) bool {
 // payout moves the money from the Stripe balance to the bank. With several equal bank lines the
 // oldest is used: both sides of every such entry are the same, so the books end up right.
 func (r run) payout(ctx context.Context, movement stripe.Movement) (numina.Entry, error) {
-	if movement.Amount >= 0 || movement.Fee != 0 || movement.Arrival.IsZero() {
+	if movement.Failed || movement.Amount >= 0 || movement.Fee != 0 || movement.Arrival.IsZero() {
 		return numina.Entry{}, reviewError{movement.Created}
 	}
 
@@ -328,14 +350,12 @@ func (r run) payout(ctx context.Context, movement stripe.Movement) (numina.Entry
 		return numina.Entry{}, fmt.Errorf("find the bank line: %w", err)
 	}
 
-	for _, deposit := range deposits {
-		if deposit.Busy {
-			continue
-		}
+	if len(deposits) > 0 {
+		deposit := deposits[0]
 
 		return numina.Entry{
 			Reference:  "",
-			Date:       movement.Arrival.In(r.opt.Zone),
+			Date:       deposit.Date,
 			Text:       "Stripe payout",
 			ContactID:  "",
 			BankLineID: deposit.ID,

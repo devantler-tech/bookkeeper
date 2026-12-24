@@ -204,6 +204,10 @@
               "minLength": 1
             }
           }
+        },
+        "salesTaxRate": {
+          "type": "string",
+          "pattern": "^(txr_[A-Za-z0-9]+)?$"
         }
       }
     }

@@ -63,6 +63,7 @@ type Movement struct {
 	Currency      string
 	Created       time.Time
 	Arrival       time.Time // payouts only: when the bank should have the money
+	Failed        bool      // payouts only: the bank did not get the money
 	PaymentIntent string    // charges and refunds only
 	Amount        int64
 	Fee           int64
@@ -71,6 +72,8 @@ type Movement struct {
 // Invoice is what the bookkeeping needs from a Stripe invoice.
 type Invoice struct {
 	Number        string
+	Issued        time.Time
+	TaxRate       string // the ID of the invoice's tax rate, if it has exactly one
 	Currency      string
 	Total         int64
 	Tax           int64
@@ -112,6 +115,7 @@ type transaction struct {
 type source struct {
 	PaymentIntent string `json:"payment_intent"`
 	ArrivalDate   int64  `json:"arrival_date"`
+	Status        string `json:"status"`
 	LiveMode      *bool  `json:"livemode"`
 }
 
@@ -178,24 +182,27 @@ func kindOf(name string) Kind {
 }
 
 //nolint:tagliatelle // The field names are Stripe's.
-type invoicePayments struct {
-	Data []struct {
-		Invoice struct {
-			Number    string `json:"number"`
-			Status    string `json:"status"`
-			Currency  string `json:"currency"`
-			LiveMode  *bool  `json:"livemode"`
-			Total     int64  `json:"total"`
-			NoTax     *int64 `json:"total_excluding_tax"`
-			Paid      int64  `json:"amount_paid"`
-			TaxExempt string `json:"customer_tax_exempt"`
-			TaxIDs    []struct {
-				Type  string `json:"type"`
-				Value string `json:"value"`
-			} `json:"customer_tax_ids"`
-			PDF string `json:"invoice_pdf"`
-		} `json:"invoice"`
-	} `json:"data"`
+type invoiceData struct {
+	Number    string `json:"number"`
+	Status    string `json:"status"`
+	Currency  string `json:"currency"`
+	LiveMode  *bool  `json:"livemode"`
+	Total     int64  `json:"total"`
+	NoTax     *int64 `json:"total_excluding_tax"`
+	Paid      int64  `json:"amount_paid"`
+	TaxExempt string `json:"customer_tax_exempt"`
+	TaxIDs    []struct {
+		Type  string `json:"type"`
+		Value string `json:"value"`
+	} `json:"customer_tax_ids"`
+	Taxes []struct {
+		Reason string `json:"taxability_reason"`
+		Rate   struct {
+			ID string `json:"tax_rate"`
+		} `json:"tax_rate_details"`
+	} `json:"total_taxes"`
+	Issued int64  `json:"effective_at"`
+	PDF    string `json:"invoice_pdf"`
 }
 
 // InvoiceFor returns the one paid invoice a payment settled, or ErrNoInvoice.
@@ -204,7 +211,11 @@ func (c *Client) InvoiceFor(ctx context.Context, paymentIntent string) (Invoice,
 		return Invoice{}, ErrNoInvoice
 	}
 
-	var page invoicePayments
+	var page struct {
+		Data []struct {
+			Invoice invoiceData `json:"invoice"`
+		} `json:"data"`
+	}
 
 	err := c.get(ctx, "/v1/invoice_payments", url.Values{
 		"payment[type]":           {"payment_intent"},
@@ -221,7 +232,7 @@ func (c *Client) InvoiceFor(ctx context.Context, paymentIntent string) (Invoice,
 	}
 
 	found := page.Data[0].Invoice
-	if found.Status != "paid" || found.NoTax == nil {
+	if found.Status != "paid" || found.NoTax == nil || found.Issued <= 0 {
 		return Invoice{}, ErrNoInvoice
 	}
 
@@ -229,8 +240,14 @@ func (c *Client) InvoiceFor(ctx context.Context, paymentIntent string) (Invoice,
 		return Invoice{}, errWrongMode
 	}
 
+	return found.invoice(), nil
+}
+
+func (found invoiceData) invoice() Invoice {
 	invoice := Invoice{
 		Number:        found.Number,
+		Issued:        time.Unix(found.Issued, 0),
+		TaxRate:       "",
 		Currency:      found.Currency,
 		Total:         found.Total,
 		Tax:           found.Total - *found.NoTax,
@@ -240,11 +257,17 @@ func (c *Client) InvoiceFor(ctx context.Context, paymentIntent string) (Invoice,
 		pdf:           found.PDF,
 	}
 
+	// Stripe Tax gives the reason on the tax itself, a customer's own setting is on the customer.
+	if len(found.Taxes) == 1 {
+		invoice.TaxRate = found.Taxes[0].Rate.ID
+		invoice.ReverseCharge = invoice.ReverseCharge || found.Taxes[0].Reason == "reverse_charge"
+	}
+
 	if len(found.TaxIDs) == 1 && found.TaxIDs[0].Type == "eu_vat" {
 		invoice.VATNumber = found.TaxIDs[0].Value
 	}
 
-	return invoice, nil
+	return invoice
 }
 
 // PDF downloads the invoice. Its link carries its own access, so the key is never sent with it,
@@ -299,6 +322,7 @@ func (c *Client) movement(txn transaction) (Movement, error) {
 		Currency:      txn.Currency,
 		Created:       time.Unix(txn.Created, 0),
 		Arrival:       time.Time{},
+		Failed:        from.Status == "failed" || from.Status == "canceled",
 		PaymentIntent: from.PaymentIntent,
 		Amount:        txn.Amount,
 		Fee:           txn.Fee,

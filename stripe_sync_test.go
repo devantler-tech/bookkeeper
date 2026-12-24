@@ -23,11 +23,13 @@ const (
 		`"},"scopes":["journal:write","journal:read","contacts:read","bank:read"]}`
 	danishInvoice = `{"number":"A-1","status":"paid","currency":"dkk","livemode":false,` +
 		`"total":10000,"total_excluding_tax":8000,"amount_paid":10000,` +
-		`"customer_tax_exempt":"none","customer_tax_ids":[],"invoice_pdf":"PDFURL"}`
+		`"customer_tax_exempt":"none","customer_tax_ids":[],"effective_at":ISSUED,"total_taxes":[` +
+		`{"taxability_reason":"standard_rated","tax_rate_details":{"tax_rate":"txr_danish"}}],` +
+		`"invoice_pdf":"PDFURL"}`
 	euInvoice = `{"number":"A-2","status":"paid","currency":"dkk","livemode":false,` +
 		`"total":8000,"total_excluding_tax":8000,"amount_paid":8000,` +
 		`"customer_tax_exempt":"reverse","customer_tax_ids":[{"type":"eu_vat",` +
-		`"value":"SE123456789001"}],"invoice_pdf":"PDFURL"}`
+		`"value":"SE123456789001"}],"effective_at":ISSUED,"total_taxes":[],"invoice_pdf":"PDFURL"}`
 )
 
 // books is a stand-in for Stripe and Numina in one server, which remembers the drafts it got.
@@ -43,6 +45,7 @@ type books struct {
 	drafts    []map[string]any
 	refuse    int // status for the next attachment, 0 to accept
 	profile   string
+	issued    time.Time
 	from      string // the created[gte] Stripe was asked for
 }
 
@@ -61,6 +64,7 @@ func newBooks(t *testing.T, invoice string, movements ...string) *books {
 		refuse:    0,
 		profile:   journalProfile,
 		from:      "",
+		issued:    recently(),
 	}
 
 	mux := http.NewServeMux()
@@ -79,6 +83,7 @@ func newBooks(t *testing.T, invoice string, movements ...string) *books {
 	mux.HandleFunc("GET /v1/contacts", func(writer http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(writer,
 			`{"contacts":[{"id":"contact-se","vat_number":"SE 123456789001"},`+
+				`{"id":"contact-xi","vat_number":"XI123456789"},`+
 				`{"id":"contact-dk","vat_number":"DK12345678"}],"has_more":false}`)
 	})
 	mux.HandleFunc("GET /v1/bank-transactions", fake.deposits)
@@ -112,7 +117,8 @@ func (b *books) balance(writer http.ResponseWriter, req *http.Request) {
 func (b *books) payment(writer http.ResponseWriter, _ *http.Request) {
 	data := ""
 	if b.invoice != "" {
-		data = `{"invoice":` + strings.Replace(b.invoice, "PDFURL", b.URL+"/invoice.pdf", 1) + `}`
+		data = `{"invoice":` + strings.NewReplacer("PDFURL", b.URL+"/invoice.pdf",
+			"ISSUED", strconv.FormatInt(b.issued.Unix(), 10)).Replace(b.invoice) + `}`
 	}
 
 	_, _ = io.WriteString(writer, `{"data":[`+data+`],"has_more":false}`)
@@ -169,7 +175,7 @@ func (b *books) create(writer http.ResponseWriter, req *http.Request) {
 	}
 
 	reference, _ := draft["external_reference"].(string)
-	if reference == "" || req.Header.Get("Idempotency-Key") != reference {
+	if reference == "" {
 		http.Error(writer, "", http.StatusBadRequest)
 
 		return
@@ -221,6 +227,7 @@ func (b *books) run(t *testing.T, extra ...string) (int, map[string]int, string)
 		"--fee-account", "3000",
 		"--sales-account", "1010",
 		"--eu-sales-account", "1026",
+		"--sales-tax-rate", "txr_danish",
 	}, extra...), &out, newHTTPClient())
 
 	var last struct {
@@ -265,7 +272,8 @@ func movement(name, kind string, created time.Time, amount, fee int, source stri
 
 const paidBy = `{"payment_intent":"pi_1","livemode":false}`
 
-func recently() time.Time { return time.Now().Add(-72 * time.Hour) }
+// recently is inside the lookback, and long enough ago that a review item no longer fails the run.
+func recently() time.Time { return time.Now().AddDate(0, 0, -10) }
 
 func TestSyncStripeDraftsASaleItsRefundAndAFee(t *testing.T) {
 	t.Parallel()
@@ -311,7 +319,7 @@ func TestSyncStripeBooksAnEUCompanyWithoutVATOnItsContact(t *testing.T) {
 func TestSyncStripeMatchesAPayoutToItsBankLine(t *testing.T) {
 	t.Parallel()
 
-	arrival := recently()
+	arrival := time.Now().AddDate(0, 0, -3)
 	source := fmt.Sprintf(`{"arrival_date":%d,"livemode":false}`, arrival.Unix())
 	fake := newBooks(t, "", movement("payout", "payout", arrival, -9500, 0, source))
 
@@ -320,25 +328,19 @@ func TestSyncStripeMatchesAPayoutToItsBankLine(t *testing.T) {
 		t.Fatalf("a payout that is not in the bank yet must wait: %d %s", code, out)
 	}
 
-	line := `{"id":%q,"ledger_account_number":5820,"currency":"DKK","agent_processing":%t}`
-	fake.bank = "[" + fmt.Sprintf(
-		line,
-		"newest",
-		false,
-	) + "," + fmt.Sprintf(
-		line,
-		"oldest",
-		false,
-	) +
-		"," + fmt.Sprintf(
-		line,
-		"busy",
-		true,
-	) + "]"
+	line := `{"id":%q,"ledger_account_number":5820,"currency":"DKK","agent_processing":%t,` +
+		`"date":"2027-01-0%d","journal_entries":[%s]}`
+	fake.bank = "[" + strings.Join([]string{
+		fmt.Sprintf(line, "newest", false, 5, ""),
+		fmt.Sprintf(line, "oldest", false, 4, ""),
+		fmt.Sprintf(line, "busy", true, 3, ""),
+		fmt.Sprintf(line, "explained", false, 2, `{"id":"entry","state":"draft"}`),
+	}, ",") + "]"
 
 	code, sum, out = fake.run(t)
 	if code != 0 || sum["drafted"] != 1 || fake.draftLines(t, 0) != "5820 95.00; 5800 -95.00" ||
-		fake.drafts[0]["bank_transaction_id"] != "oldest" {
+		fake.drafts[0]["bank_transaction_id"] != "oldest" ||
+		fake.drafts[0]["date"] != "2027-01-04" {
 		t.Fatalf("unexpected payout: %d %v %s", code, fake.drafts, out)
 	}
 }
@@ -349,6 +351,7 @@ func TestSyncStripeUsesTheDanishDay(t *testing.T) {
 	// 23:30 UTC is already the next day in Denmark, which can be another VAT period.
 	late := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -5).Add(-30 * time.Minute)
 	fake := newBooks(t, danishInvoice, movement("sale", "charge", late, 10000, 330, paidBy))
+	fake.issued = late
 
 	fake.run(t)
 
@@ -382,6 +385,12 @@ func TestSyncStripeLeavesUnclearMovementsForReview(t *testing.T) {
 			strings.Replace(euInvoice, "SE123456789001", "DK12345678", 1),
 			movement("sale", "charge", recently(), 8000, 300, paidBy),
 		},
+		"another country's 25% VAT": {strings.Replace(danishInvoice, "txr_danish", "txr_swedish", 1), sale},
+		"Northern Irish reverse charge": {
+			strings.Replace(euInvoice, "SE123456789001", "XI123456789", 1),
+			movement("sale", "charge", recently(), 8000, 300, paidBy),
+		},
+		"payout failed":       {"", failedPayout()},
 		"dispute":             {danishInvoice, movement("x", "adjustment", recently(), -10000, 0, "null")},
 		"other currency":      {danishInvoice, strings.Replace(sale, `"dkk"`, `"eur"`, 1)},
 		"fee without a code":  {"", movement("fee", "stripe_fee", recently(), -70, 0, "null")},
@@ -400,6 +409,11 @@ func TestSyncStripeLeavesUnclearMovementsForReview(t *testing.T) {
 	}
 }
 
+func failedPayout() string {
+	return movement("payout", "payout", recently(), -9500, 0,
+		fmt.Sprintf(`{"arrival_date":%d,"status":"failed"}`, recently().Unix()))
+}
+
 func overduePayout() string {
 	arrival := time.Now().AddDate(0, 0, -15)
 
@@ -413,7 +427,7 @@ func TestSyncStripeFailsTheRunForANewReviewItem(t *testing.T) {
 	fake := newBooks(
 		t,
 		"",
-		movement("sale", "charge", time.Now().Add(-time.Hour), 10000, 330, paidBy),
+		movement("sale", "charge", time.Now().AddDate(0, 0, -6), 10000, 330, paidBy),
 	)
 
 	if code, sum, out := fake.run(t); code != 1 || sum["newReview"] != 1 {
@@ -440,7 +454,7 @@ func TestSyncStripeAttachesAMissedInvoiceNextTime(t *testing.T) {
 	}
 }
 
-func TestSyncStripeLeavesADeletedDraftAlone(t *testing.T) {
+func TestSyncStripeLeavesADeletedBookedEntryAlone(t *testing.T) {
 	t.Parallel()
 
 	fake := newBooks(t, danishInvoice, movement("sale", "charge", recently(), 10000, 330, paidBy))
@@ -448,7 +462,7 @@ func TestSyncStripeLeavesADeletedDraftAlone(t *testing.T) {
 
 	code, sum, out := fake.run(t)
 	if code != 0 || sum["existing"] != 1 || len(fake.drafts) != 0 || fake.documents != 0 {
-		t.Fatalf("a deleted draft must not come back: %d %s", code, out)
+		t.Fatalf("a deleted booked entry must not come back: %d %s", code, out)
 	}
 }
 
@@ -534,5 +548,31 @@ func TestSyncStripeReadsFromTheFirstDayButNeverTheWholeHistory(t *testing.T) {
 		if days < float64(want)-0.1 || days > float64(want)+1.1 {
 			t.Errorf("--since %d days ago read %.1f days, want about %d", since, days, want)
 		}
+	}
+}
+
+func TestSyncStripeAcceptsReverseChargeFromStripeTax(t *testing.T) {
+	t.Parallel()
+
+	invoice := strings.NewReplacer(`"customer_tax_exempt":"reverse"`, `"customer_tax_exempt":"none"`,
+		`"total_taxes":[]`, `"total_taxes":[{"taxability_reason":"reverse_charge",`+
+			`"tax_rate_details":{"tax_rate":"txr_zero"}}]`).
+		Replace(euInvoice)
+	fake := newBooks(t, invoice, movement("sale", "charge", recently(), 8000, 300, paidBy))
+
+	if code, _, out := fake.run(t); code != 0 ||
+		fake.draftLines(t, 0) != "1026 -80.00 UEUY; 5800 77.00; 3000 3.00" {
+		t.Fatalf("unexpected EU sale: %d %v %s", code, fake.drafts, out)
+	}
+}
+
+func TestSyncStripeLeavesAnInvoiceFromAnotherMonthForReview(t *testing.T) {
+	t.Parallel()
+
+	fake := newBooks(t, danishInvoice, movement("sale", "charge", recently(), 10000, 330, paidBy))
+	fake.issued = recently().AddDate(0, 0, -31)
+
+	if code, sum, out := fake.run(t); code != 0 || sum["review"] != 1 || len(fake.drafts) != 0 {
+		t.Fatalf("the VAT may belong to an earlier period: %d %s", code, out)
 	}
 }

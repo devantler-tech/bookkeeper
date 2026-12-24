@@ -16,9 +16,9 @@ import (
 
 const (
 	orePerKrone  = 100
-	contactsPage = 500
+	contactsPage = 100
 	// maxContactPages bounds the contact lookup to 5,000 customers.
-	maxContactPages = 10
+	maxContactPages = 50
 )
 
 var (
@@ -58,7 +58,7 @@ type HeldEntry struct {
 type BankLine struct {
 	ID      string
 	Account int
-	Busy    bool // Numina's own agent is working on it
+	Date    time.Time
 }
 
 // VerifyJournalCompany checks that the key belongs to the company, reads what the sync needs and
@@ -68,8 +68,8 @@ func (c *Client) VerifyJournalCompany(ctx context.Context, expectedID string) er
 		"bank:read", "contacts:read", "journal:read", "journal:write")
 }
 
-// FindEntry returns the entry with the reference, and false when Numina has none. A draft someone
-// deleted is still found, with the state "canceled".
+// FindEntry returns the entry with the reference, and false when Numina has none. A booked entry
+// someone deleted is still found, with the state "canceled". A deleted draft is gone.
 func (c *Client) FindEntry(ctx context.Context, reference string) (HeldEntry, bool, error) {
 	//nolint:tagliatelle // The field names are Numina's.
 	var page struct {
@@ -143,7 +143,6 @@ func (c *Client) CreateDraft(ctx context.Context, entry Entry) (string, error) {
 		method:      http.MethodPost,
 		path:        "/v1/journal-entries",
 		contentType: "application/json",
-		key:         entry.Reference,
 		body:        body,
 	})
 	if err != nil {
@@ -177,7 +176,6 @@ func (c *Client) AttachPDF(ctx context.Context, entryID, fileName string, data [
 		method:      http.MethodPost,
 		path:        "/v1/journal-entries/" + url.PathEscape(entryID) + "/attachments",
 		contentType: formType,
-		key:         "",
 		body:        body,
 	})
 	if err != nil {
@@ -191,8 +189,8 @@ func (c *Client) AttachPDF(ctx context.Context, entryID, fileName string, data [
 	return nil
 }
 
-// StripeDeposits returns the open DKK bank lines from Stripe with exactly this amount in øre,
-// oldest first. Both days are included.
+// StripeDeposits returns the DKK bank lines from Stripe with exactly this amount in øre that
+// nothing explains yet, oldest first. Both days are included.
 func (c *Client) StripeDeposits(
 	ctx context.Context,
 	amount int64,
@@ -204,7 +202,11 @@ func (c *Client) StripeDeposits(
 			ID       string `json:"id"`
 			Account  int    `json:"ledger_account_number"`
 			Currency string `json:"currency"`
+			Date     string `json:"date"`
 			Busy     bool   `json:"agent_processing"`
+			Entries  []struct {
+				ID string `json:"id"`
+			} `json:"journal_entries"`
 		} `json:"bank_transactions"`
 	}
 
@@ -227,12 +229,14 @@ func (c *Client) StripeDeposits(
 	lines := make([]BankLine, 0, len(page.Lines))
 
 	for _, line := range page.Lines {
-		if line.ID == "" || line.Account <= 0 {
+		date, err := time.Parse(time.DateOnly, line.Date)
+		if err != nil || line.ID == "" || line.Account <= 0 {
 			return nil, errAnswer
 		}
 
-		if line.Currency == "DKK" {
-			lines = append(lines, BankLine{ID: line.ID, Account: line.Account, Busy: line.Busy})
+		// A line that already has a draft is explained, even before someone books it.
+		if line.Currency == "DKK" && len(line.Entries) == 0 && !line.Busy {
+			lines = append(lines, BankLine{ID: line.ID, Account: line.Account, Date: date})
 		}
 	}
 

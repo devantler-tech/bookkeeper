@@ -28,6 +28,7 @@ var (
 	)
 	errStripeSince = errors.New("--since is required, as the first day to book, such as 2027-01-01")
 	errVATCodes    = errors.New("--sales-vat-code and --eu-sales-vat-code cannot be empty")
+	errSalesRate   = errors.New("--sales-tax-rate must be the ID of a Stripe tax rate (txr_...)")
 	errExtraInput  = errors.New("unexpected argument")
 )
 
@@ -82,6 +83,10 @@ func runStripeSync(
 		return 1
 	}
 
+	if sum.Review > 0 {
+		log.Warn("book the movements under review yourself in Numina", "review", sum.Review)
+	}
+
 	log.Info("run finished", "summary", sum)
 
 	if sum.Failed > 0 || sum.New > 0 {
@@ -126,6 +131,12 @@ func parseStripeFlags(args []string, output io.Writer) (stripeOptions, error) {
 	)
 	flags.StringVar(&accounts.SalesVAT, "sales-vat-code", "U25", "VAT code for sales with 25% VAT")
 	flags.StringVar(
+		&accounts.SalesRate,
+		"sales-tax-rate",
+		"",
+		"ID of the Stripe tax rate for 25% Danish VAT (txr_...)",
+	)
+	flags.StringVar(
 		&accounts.EUSalesVAT,
 		"eu-sales-vat-code",
 		"UEUY",
@@ -164,10 +175,6 @@ func (o *stripeOptions) validate() error {
 		return err
 	}
 
-	if o.sync.Accounts.SalesVAT == "" || o.sync.Accounts.EUSalesVAT == "" {
-		return errVATCodes
-	}
-
 	zone, err := time.LoadLocation("Europe/Copenhagen")
 	if err != nil {
 		return errStripeSince
@@ -193,11 +200,20 @@ func (o *stripeOptions) acceptsKey(key string) bool {
 		!strings.ContainsAny(key, " \t")
 }
 
+// checkAccounts refuses settings that would book on the wrong account or without VAT.
 func checkAccounts(books stripesync.Accounts) error {
 	for _, account := range []int{books.Fees, books.Sales, books.EUSales} {
 		if books.Balance <= 0 || account <= 0 || account == books.Balance {
 			return errStripeAccounts
 		}
+	}
+
+	if books.SalesVAT == "" || books.EUSalesVAT == "" {
+		return errVATCodes
+	}
+
+	if !strings.HasPrefix(books.SalesRate, "txr_") {
+		return errSalesRate
 	}
 
 	return nil
