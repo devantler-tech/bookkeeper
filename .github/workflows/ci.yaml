@@ -15,7 +15,7 @@ jobs:
       || github.event_name != 'pull_request'
       || github.base_ref != github.event.repository.default_branch
       || github.event.pull_request.head.repo.id != github.event.repository.id
-    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@8e6010756791a0a838bc425b7c5ec6a0275c30ee # v26.22.0
+    uses: devantler-tech/.github/.github/workflows/validate-go-project.yaml@b9e8c0da7fe9b223b07fa1ec1a5d6263f5d9cc9e # v27.2.3
     permissions:
       contents: read
       pull-requests: write # lint summaries; no branch-writing token on candidate runners
