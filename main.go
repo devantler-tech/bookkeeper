@@ -45,7 +45,7 @@ const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.examp
 	--numina-token-file <path> (--since <YYYY-MM-DD> | --since-file <path>)
 	[--numina-company-id <UUID>] [flags]
 
-       bookkeeper sync-stripe --stripe-key-file <path> [--live]
+Usage: bookkeeper sync-stripe --stripe-key-file <path> [--live]
 	--numina-token-file <path> --numina-company-id <UUID> --since <YYYY-MM-DD>
 	--balance-account <n> --fee-account <n> --sales-account <n> --eu-sales-account <n>
 	--sales-tax-rate <txr_...> [flags]`
@@ -136,14 +136,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"",
 		"file holding the mail account's password",
 	)
-	flags.StringVar(&opts.numinaURL, "numina-url", numina.DefaultBaseURL, "Numina API base URL")
-	flags.StringVar(
-		&opts.numinaTokenFile,
-		"numina-token-file",
-		"",
-		"file holding the Numina API key",
-	)
-	flags.StringVar(&opts.numinaCompanyID, numinaCompanyFlag, "", "expected Numina company UUID")
+	numinaFlags(flags, &opts.numinaURL, &opts.numinaTokenFile, &opts.numinaCompanyID)
 	flags.StringVar(&opts.folder, "folder", "", "folder to read; empty means the inbox")
 	flags.IntVar(&opts.limit, "limit", defaultLimit, "the most mails one run reads (1-500)")
 	flags.StringVar(
@@ -174,6 +167,13 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 	}
 
 	return opts, err
+}
+
+// numinaFlags adds the settings both commands use to reach the books.
+func numinaFlags(flags *flag.FlagSet, address, tokenFile, companyID *string) {
+	flags.StringVar(address, "numina-url", numina.DefaultBaseURL, "Numina API base URL")
+	flags.StringVar(tokenFile, "numina-token-file", "", "file holding the Numina API key")
+	flags.StringVar(companyID, numinaCompanyFlag, "", "expected Numina company UUID")
 }
 
 func (o *options) validateFlagSelection(provided map[string]bool) error {

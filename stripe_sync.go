@@ -111,14 +111,7 @@ func parseStripeFlags(args []string, output io.Writer) (stripeOptions, error) {
 		"file holding a restricted Stripe key",
 	)
 	flags.BoolVar(&opts.live, "live", false, "read live payments instead of test payments")
-	flags.StringVar(&opts.numinaURL, "numina-url", numina.DefaultBaseURL, "Numina API base URL")
-	flags.StringVar(
-		&opts.numinaTokenFile,
-		"numina-token-file",
-		"",
-		"file holding the Numina API key",
-	)
-	flags.StringVar(&opts.numinaCompanyID, numinaCompanyFlag, "", "expected Numina company UUID")
+	numinaFlags(flags, &opts.numinaURL, &opts.numinaTokenFile, &opts.numinaCompanyID)
 	flags.StringVar(&opts.since, "since", "", "first day to book, as YYYY-MM-DD in Danish time")
 	flags.IntVar(&accounts.Balance, "balance-account", 0, "account for the money Stripe holds")
 	flags.IntVar(&accounts.Fees, "fee-account", 0, "account for Stripe's fees")

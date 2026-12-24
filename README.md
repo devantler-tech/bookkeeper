@@ -90,9 +90,12 @@ never drafted when it fits neither, is not in DKK, does not match its invoice, o
 another month. So are disputes and anything else the rules do not know. Book those yourself in Numina.
 
 A run looks 35 days back and drafts each movement once. **Correct a draft instead of deleting it:**
-Numina forgets a deleted draft, so the next run drafts it again. A run fails when something failed,
-and for the first 7 days of a movement that needs review, so your cluster's alerting shows it. After
-that it only logs a warning. Its logs carry counts only.
+Numina forgets a deleted draft, so the next run drafts it again.
+
+A run fails when something failed, and for 7 days when a movement needs review, so your cluster's
+alerting shows it. The days count from the movement, or for a payout that never reaches the bank from
+the end of its 7-day wait. The run cannot see that you booked the item yourself, so it keeps failing
+until the days are over. After that it only logs a warning. Its logs carry counts only.
 
 It is off by default. Turn it on with its own Secret and your account numbers:
 
