@@ -4,3 +4,11 @@ mail:
 since: "2026-01-01"
 existingSecret:
   name: bookkeeper
+numina:
+  companyId: 7e112312-e4e0-49f6-a6f1-ecb6afc0c001
+stripe:
+  enabled: true
+  since: "2027-01-01"
+  accounts: { balance: 5800, fees: 3000, sales: 1010, euSales: 1026 }
+  existingSecret:
+    name: bookkeeper-stripe
