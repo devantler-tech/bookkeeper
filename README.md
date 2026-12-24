@@ -76,12 +76,12 @@ UUID. For a sandbox run, use the test company's UUID. Bookkeeper checks the comp
 `sync-stripe` drafts the journal entries for card payments taken through Stripe. Each movement on
 the Stripe balance becomes one draft in Numina, which you book there yourself:
 
-| Stripe               | Draft in Numina                                                                                                 |
-|----------------------|-----------------------------------------------------------------------------------------------------------------|
-| Payment              | The sale with its VAT, the fee, and the rest on the Stripe balance account. Stripe's invoice PDF is attached.   |
-| Refund               | The same sale reversed. Add the credit note yourself.                                                           |
-| Payout               | A transfer from the Stripe balance account to the bank, tied to its bank line. It waits until that line exists. |
-| Stripe's own fees    | A fee with the VAT code you set in `stripe.vatCodes.serviceFees`.                                               |
+| Stripe            | Draft in Numina                                                                                                 |
+|-------------------|-----------------------------------------------------------------------------------------------------------------|
+| Payment           | The sale with its VAT, the fee, and the rest on the Stripe balance account. Stripe's invoice PDF is attached.   |
+| Refund            | The same sale reversed. Add the credit note yourself.                                                           |
+| Payout            | A transfer from the Stripe balance account to the bank, tied to its bank line. It waits until that line exists. |
+| Stripe's own fees | A fee with the VAT code you set in `stripe.vatCodes.serviceFees`.                                               |
 
 **VAT is read from the Stripe invoice, never guessed.** The tax rate you name in `salesTaxRate` is a
 Danish sale. No VAT is an EU sale only when the invoice says reverse charge, has a VAT number from
