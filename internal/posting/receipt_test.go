@@ -22,6 +22,10 @@ const receiptPDFFields = `1 0 0 1 40 680 Tm (Bill to: Test Company 001) Tj
 0 -18 Td (Total paid: 1,000.00 DKK) Tj
 ET`
 
+// paidReceipt is a complete receipt that tests add one more line to.
+const paidReceipt = "Synthetic Vendor\nBill to: Test Company 001\n" +
+	"Reference: SYNTHETIC-4812\nIssued: 2026-03-01\nTotal paid: 123.44 DKK\n"
+
 func TestReceiptTemplateRequiresUniquePurchaseFacts(t *testing.T) {
 	t.Parallel()
 
@@ -61,9 +65,6 @@ func TestReceiptTemplateRequiresUniquePurchaseFacts(t *testing.T) {
 func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 	t.Parallel()
 
-	const receipt = "Synthetic Vendor\nBill to: Test Company 001\n" +
-		"Reference: SYNTHETIC-4812\nIssued: 2026-03-01\nTotal paid: 123.44 DKK\n"
-
 	fields := receiptFields()
 	fields.SmallPrint = "Payments cannot be refunded or exchanged."
 
@@ -81,8 +82,8 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 		"Tilbagebetaling",
 		"Payments cannot be refunded or exchanged. Refunded: 123.44 DKK",
 	} {
-		if _, matched := template.ReadText(receipt + line); matched {
-			t.Errorf("a document with %q was read as a purchase", line)
+		if voucher, matched := template.ReadText(paidReceipt + line); !matched || !voucher.Held {
+			t.Errorf("a document with %q was not held", line)
 		}
 	}
 
@@ -90,8 +91,8 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 		"Paid by credit card", "Non-refundable", "Paid with credit. Invoice 1001",
 		"Købt på kredit. Fakturanr. 1001", "Payments cannot be refunded\nor exchanged.",
 	} {
-		if _, matched := template.ReadText(receipt + line); !matched {
-			t.Errorf("a purchase with %q was refused", line)
+		if voucher, matched := template.ReadText(paidReceipt + line); !matched || voucher.Held {
+			t.Errorf("a purchase with %q was held", line)
 		}
 	}
 }
@@ -99,27 +100,25 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 func TestReceiptTemplateReadsTheStatedVAT(t *testing.T) {
 	t.Parallel()
 
-	const receipt = "Synthetic Vendor\nBill to: Test Company 001\n" +
-		"Reference: SYNTHETIC-4812\nIssued: 2026-03-01\nTotal paid: 123.44 DKK\n"
-
-	fields := receiptFields()
-	fields.VATAmount = `(?m)^VAT [0-9]+%: ([0-9.,]+)$`
-
-	template, err := posting.NewReceiptTemplate(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
+	template := vatReceiptTemplate(t)
 
 	for line, want := range map[string]int64{"VAT 25%: 24.69": 2469, "VAT 0%: 0.00": 0} {
-		voucher, matched := template.ReadText(receipt + line)
-		if !matched || !voucher.VATStated || voucher.VATMinor != want {
+		voucher, matched := template.ReadText(paidReceipt + line)
+		if !matched || voucher.Held || !voucher.VATStated || voucher.VATMinor != want {
 			t.Errorf("%q gave VAT %d, stated %t", line, voucher.VATMinor, voucher.VATStated)
 		}
 	}
+}
+
+func TestReceiptTemplateHoldsAReceiptWithoutReadableVAT(t *testing.T) {
+	t.Parallel()
+
+	template := vatReceiptTemplate(t)
 
 	for _, line := range []string{"", "VAT 25%: 24.69\nVAT 12%: 3.00", "VAT 25%: 123.44"} {
-		if _, matched := template.ReadText(receipt + line); matched {
-			t.Errorf("a receipt with VAT text %q was accepted", line)
+		voucher, matched := template.ReadText(paidReceipt + line)
+		if !matched || !voucher.Held || voucher.VATStated {
+			t.Errorf("a receipt with VAT text %q was not held", line)
 		}
 	}
 }
@@ -233,6 +232,20 @@ func receiptTemplate(t *testing.T) *posting.ReceiptTemplate {
 	t.Helper()
 
 	template, err := posting.NewReceiptTemplate(receiptFields())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return template
+}
+
+func vatReceiptTemplate(t *testing.T) *posting.ReceiptTemplate {
+	t.Helper()
+
+	fields := receiptFields()
+	fields.VATAmount = `(?m)^VAT [0-9]+%: ([0-9.,]+)$`
+
+	template, err := posting.NewReceiptTemplate(fields)
 	if err != nil {
 		t.Fatal(err)
 	}

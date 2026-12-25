@@ -52,6 +52,9 @@ type Voucher struct {
 	// VATMinor is the VAT printed on the receipt. It counts only when VATStated is set.
 	VATMinor  int64
 	VATStated bool
+	// Held marks a document that mentions a refund or lacks its VAT. It is never booked, but it
+	// still conflicts with other documents about the same purchase.
+	Held bool
 }
 
 // SupplierPolicy is the business owner's allowed account and VAT treatment for one supplier.
@@ -88,7 +91,8 @@ type Candidate struct {
 // NextAction links a voucher when the draft's transaction is confirmed. Booking also requires
 // the approved supplier and ledger coding. Each write requires its own readback.
 func NextAction(candidate Candidate) Action {
-	if !candidate.UniqueMatch || !matchBank(candidate.Bank, candidate.Voucher, candidate.Policy) {
+	if candidate.Voucher.Held || !candidate.UniqueMatch ||
+		!matchBank(candidate.Bank, candidate.Voucher, candidate.Policy) {
 		return Hold
 	}
 
@@ -269,7 +273,8 @@ func matchDraftPayment(
 
 	expense, credit := paymentLines(entry, bank.LedgerAccountNumber)
 
-	return matchLedgerPayment(expense, credit, bank, voucher)
+	return plausibleRate(expense.Rate, voucher.Currency) &&
+		matchLedgerPayment(expense, credit, bank, voucher)
 }
 
 func openBankDraft(entry numina.JournalEntry, link numina.JournalLink, bankDate string) bool {
@@ -325,7 +330,8 @@ func matchLedgerPayment(
 	bankAmount, bankOK := minorUnits(bank.Amount)
 
 	return ok && bankOK && bankAmount == -converted &&
-		lineMatches(credit, bankAmount, localCurrency, "") && localRate(credit.Rate)
+		lineMatches(credit, bankAmount, localCurrency, "") &&
+		localRate(credit.Rate)
 }
 
 func lineMatches(line numina.JournalLine, amount int64, currency, vatCode string) bool {
@@ -355,7 +361,7 @@ func convertedAmount(minor int64, number json.Number, currency string) (int64, b
 	}
 
 	rate, ok := decimal(number)
-	if !ok || !plausibleRate(rate, currency) {
+	if !ok || rate.Sign() <= 0 {
 		return 0, false
 	}
 
@@ -366,8 +372,13 @@ func convertedAmount(minor int64, number json.Number, currency string) (int64, b
 
 // plausibleRate refuses a rate that no real payment in this currency would have. Without it, some
 // rate always makes a foreign receipt fit an unrelated bank line. The ranges are DKK for one unit
-// and leave room for card fees. If the market leaves a range, the drafts are held for review.
-func plausibleRate(rate *big.Rat, currency string) bool {
+// and leave room for card fees. If the market leaves a range, the drafts are held for review. Entries
+// that are already booked are confirmed at any rate.
+func plausibleRate(number json.Number, currency string) bool {
+	if currency == localCurrency {
+		return true
+	}
+
 	limits, known := map[string][2]json.Number{
 		"EUR": {"7.20", "7.80"},
 		"USD": {"5.20", "7.80"},
@@ -379,10 +390,11 @@ func plausibleRate(rate *big.Rat, currency string) bool {
 		return false
 	}
 
+	rate, rateOK := decimal(number)
 	low, lowOK := decimal(limits[0])
 	high, highOK := decimal(limits[1])
 
-	return lowOK && highOK && rate.Cmp(low) >= 0 && rate.Cmp(high) <= 0
+	return rateOK && lowOK && highOK && rate.Cmp(low) >= 0 && rate.Cmp(high) <= 0
 }
 
 // Round to the nearest minor unit, with half units rounded away from zero.

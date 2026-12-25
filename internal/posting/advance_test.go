@@ -236,6 +236,29 @@ func TestForeignReverseChargeIsReadyWhenRoundingAgrees(t *testing.T) {
 	}
 }
 
+func TestAdvanceConfirmsAnEarlierBookingAtAnUnusualRate(t *testing.T) {
+	t.Parallel()
+
+	const credit = "-200.00"
+
+	earlier := foreignCandidate()
+	linkAttachment(&earlier)
+	earlier.Policy.MaxAmountMinor = 100_000
+	earlier.Bank.Amount = credit
+	earlier.Entry.Lines[0].Rate, earlier.Entry.Lines[0].AmountDKK = "10", "200.00"
+	earlier.Entry.Lines[1].Amount, earlier.Entry.Lines[1].AmountDKK = credit, credit
+	earlier.Entry.State = booked
+	earlier.Bank.JournalEntries[0].State = booked
+	earlier.Attachment.BookedAccountingYear = "2026"
+
+	ledger := fakeLedger{
+		current: earlier, lookups: 0, links: 1, books: 0,
+		afterLink: nil, afterBook: nil, bookError: nil,
+	}
+
+	advanceAndCheck(t, &ledger, posting.AlreadyPosted, 0)
+}
+
 func addReverseChargeVATSplit(current *posting.Candidate) {
 	current.Entry.Lines[0].AmountDKK = grossDKK
 	code := new(current.Policy.ExpenseVAT)

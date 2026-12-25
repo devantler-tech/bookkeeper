@@ -321,7 +321,12 @@ func (scan *purchaseScan) add(
 		return
 	}
 
-	current := purchase{purchaseKey: key, part: part, eligible: eligible, conflicting: false}
+	current := purchase{
+		purchaseKey: key,
+		part:        part,
+		eligible:    eligible,
+		conflicting: evidence.Held,
+	}
 	markConflicts(scan.purchases, &current)
 	scan.purchases[key] = current
 }

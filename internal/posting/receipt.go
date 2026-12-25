@@ -203,11 +203,12 @@ func boundedReceiptText(text string) (string, error) {
 	return text, nil
 }
 
-// ReadText recognizes purchase facts in text from the voucher using exactly one of each field.
+// ReadText recognizes purchase facts in text from the voucher using exactly one of each field. A
+// document that mentions a refund, or whose VAT cannot be read, is recognized but held.
 func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 	var unrecognized Voucher
 
-	if !t.isPurchase(text) {
+	if !t.namesBothParties(text) {
 		return unrecognized, false
 	}
 
@@ -218,8 +219,8 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 		return unrecognized, false
 	}
 
-	amount, vat, readable := t.readAmounts(text)
-	if !readable {
+	amount, readable := readAmount(captureOnce(t.amount, text))
+	if !readable || amount <= 0 {
 		return unrecognized, false
 	}
 
@@ -228,16 +229,19 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 		return unrecognized, false
 	}
 
+	vat, vatRead := t.readVAT(text, amount)
+
 	return Voucher{
 		AttachmentID: "", SHA256: "", PaymentRef: reference,
 		AmountMinor: amount, Currency: currency, Date: date.Format(dayLayout),
-		VATMinor: vat, VATStated: t.vat != nil,
+		VATMinor: vat, VATStated: t.vat != nil && vatRead,
+		Held: !vatRead || t.mentionsRefund(text),
 	}, true
 }
 
-// isPurchase checks the issuer and the recipient, and refuses documents that give money back.
-func (t *ReceiptTemplate) isPurchase(text string) bool {
-	return len(text) <= maxReceiptText && !t.mentionsRefund(text) &&
+// namesBothParties checks the issuer and the recipient.
+func (t *ReceiptTemplate) namesBothParties(text string) bool {
+	return len(text) <= maxReceiptText &&
 		len(t.issuer.FindAllString(text, fieldMatchLimit)) == 1 &&
 		len(t.recipient.FindAllString(text, fieldMatchLimit)) == 1
 }
@@ -253,16 +257,18 @@ func (t *ReceiptTemplate) mentionsRefund(text string) bool {
 	return refundPattern.MatchString(text)
 }
 
-// readAmounts reads the total and the VAT in it. A layout without a VAT field gives zero VAT.
-func (t *ReceiptTemplate) readAmounts(text string) (int64, int64, bool) {
-	amount, readable := readAmount(captureOnce(t.amount, text))
-	if !readable || amount <= 0 || t.vat == nil {
-		return amount, 0, readable && amount > 0
+// readVAT reads the VAT in the total. A layout without a VAT field gives zero.
+func (t *ReceiptTemplate) readVAT(text string, total int64) (int64, bool) {
+	if t.vat == nil {
+		return 0, true
 	}
 
 	vat, readable := readAmount(captureOnce(t.vat, text))
+	if !readable || vat < 0 || vat >= total {
+		return 0, false
+	}
 
-	return amount, vat, readable && vat >= 0 && vat < amount
+	return vat, true
 }
 
 func captureOnce(pattern *regexp.Regexp, text string) string {

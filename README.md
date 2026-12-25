@@ -188,10 +188,11 @@ For a supplier that charges Danish VAT, add `vatAmount` to `receipt`, for exampl
 and it matches the approved rate. A layout can also read the VAT line of a reverse-charge or zero-rate
 supplier. A draft whose receipt then shows charged VAT stays available for review.
 
-A document that mentions a refund or credit note is never read as a purchase. If a supplier prints
+A document that mentions a refund or credit note is never booked, and it holds the receipt with the
+same reference. If a supplier prints
 refund terms on every receipt, name that exact text in `refundSmallPrint`, for example
 `"Payments cannot be refunded."`. It is plain text, and line breaks count as spaces. With
-`allowCardMatch`, a held receipt also holds the supplier's other receipts from the days around it.
+`allowCardMatch`, a held document also holds matching receipts from the days around it.
 
 A run with a posting policy reads only the receipt folder. Install the chart a second time with
 `posting.mode=disabled` to keep collecting invoices from your other suppliers.

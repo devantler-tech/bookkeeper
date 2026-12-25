@@ -132,6 +132,7 @@ func TestBookingNeedsEveryApprovedFact(t *testing.T) {
 	cases := map[string]func(*posting.Candidate){
 		"payment above the supplier's limit": func(c *posting.Candidate) { c.Policy.MaxAmountMinor = 12343 },
 		"no supplier limit":                  func(c *posting.Candidate) { c.Policy.MaxAmountMinor = 0 },
+		"held receipt":                       func(c *posting.Candidate) { c.Voucher.Held = true },
 		"draft without a supplier":           func(c *posting.Candidate) { c.Entry.ContactID = "" },
 		"other bank account":                 func(c *posting.Candidate) { c.Policy.BankAccountID = supplierID },
 		"draft dated after the payment":      func(c *posting.Candidate) { c.Entry.Date = "2026-03-04" },
@@ -320,6 +321,7 @@ func candidate() posting.Candidate {
 			Date:         "2026-03-01",
 			VATMinor:     2469,
 			VATStated:    true,
+			Held:         false,
 		},
 		Policy: posting.SupplierPolicy{
 			ContactID:      supplierID,
