@@ -138,6 +138,22 @@ func supplierHeaderFits(headers textproto.MIMEHeader) bool {
 	return true
 }
 
+// plainHeaderNames accepts only printable ASCII field names without spaces, as RFC 5322 defines
+// them. Mail parsers read any other name differently, so such a message is left for review.
+func plainHeaderNames(headers textproto.MIMEHeader) bool {
+	for name := range headers {
+		if name == "" || strings.ContainsFunc(name, outsideHeaderName) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func outsideHeaderName(char rune) bool {
+	return char <= ' ' || char > '~'
+}
+
 func supplierAlignment(sender string) (func(string) bool, error) {
 	domain := strings.ToLower(sender[strings.LastIndexByte(sender, '@')+1:])
 
@@ -160,7 +176,8 @@ func sameSender(header stdmail.Header, sender string) bool {
 
 func protectedHeaders(headers textproto.MIMEHeader) []string {
 	required := []string{"From", contentType}
-	if !supplierHeaderFits(headers) || len(headers.Values(required[0])) != 1 ||
+	if !supplierHeaderFits(headers) || !plainHeaderNames(headers) ||
+		len(headers.Values(required[0])) != 1 ||
 		len(headers.Values(contentType)) != 1 {
 		return nil
 	}

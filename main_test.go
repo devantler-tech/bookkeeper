@@ -327,6 +327,24 @@ func TestPostingUsesTheExplicitSinceDay(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if posting.apply {
+		t.Fatal("a run without --post-ready-vouchers would write to the ledger")
+	}
+
+	opts.posting.apply = true
+
+	applied, err := preparePosting(t.Context(), opts, creds, service.Client(), inbox)
+	if err != nil || !applied.apply {
+		t.Fatalf("--post-ready-vouchers was not passed on: %v", err)
+	}
+
+	opts.posting.tokenPath = secret(t, uploader)
+
+	_, err = preparePosting(t.Context(), opts, creds, service.Client(), inbox)
+	if !errors.Is(err, errPostingToken) {
+		t.Fatalf("the upload key was accepted as the ledger key: %v", err)
+	}
+
 	start := posting.options.ScanSince
 	if !posting.options.Since.Equal(since) || !start.Before(since) || start.IsZero() {
 		t.Fatalf(

@@ -141,6 +141,7 @@ func TestAdvanceConfirmsBookingWithZeroRateVATCode(t *testing.T) {
 
 	zeroRate := candidate()
 	zeroRate.Policy.ExpenseVAT = "Z0"
+	zeroRate.Voucher.VATMinor = 0
 	zeroRate.VAT = purchaseVAT("Z0", "standard", "gross", "0")
 	zeroRate.Entry.Lines[0].VATCode = new(zeroRate.Policy.ExpenseVAT)
 
@@ -153,7 +154,7 @@ func TestAdvanceConfirmsDomesticVATThatRoundsToZero(t *testing.T) {
 	const tinyDebit, tinyCredit = "0.02", "-0.02"
 
 	tiny := candidate()
-	tiny.Voucher.AmountMinor = 2
+	tiny.Voucher.AmountMinor, tiny.Voucher.VATMinor = 2, 0
 	tiny.Entry.Lines[0].Amount, tiny.Entry.Lines[0].AmountDKK = tinyDebit, tinyDebit
 	tiny.Entry.Lines[1].Amount, tiny.Entry.Lines[1].AmountDKK = tinyCredit, tinyCredit
 	tiny.Bank.Amount = tinyCredit
@@ -211,6 +212,7 @@ func foreignCandidate() posting.Candidate {
 	foreign := untaxedCandidate()
 	foreign.Voucher.Currency = usd
 	foreign.Voucher.AmountMinor = 2000
+	foreign.Voucher.VATMinor, foreign.Voucher.VATStated = 0, false
 	foreign.Entry.Lines[0].Amount = "20.00"
 	foreign.Entry.Lines[0].Currency = usd
 	foreign.Entry.Lines[0].Rate = "6.1718"
@@ -344,6 +346,23 @@ func TestAdvanceHoldsUnsupportedVATBeforeBooking(t *testing.T) {
 			c.VAT.Treatment, c.VAT.AmountBasis = "standard", "gross"
 		},
 		"rate missing": func(c *posting.Candidate) { c.VAT.Rate = "" },
+		"reverse charge that rounds two ways": func(c *posting.Candidate) {
+			*c = reverseChargeCandidate()
+			c.Voucher.AmountMinor = 1999
+			c.Bank.Amount, c.Entry.Lines[1].Amount = "-123.37", "-123.37"
+			c.Entry.Lines[0].Amount = "19.99"
+		},
+		"reverse charge whose DKK amounts round apart": func(c *posting.Candidate) {
+			*c = reverseChargeCandidate()
+			c.Voucher.AmountMinor = 400
+			c.Bank.Amount, c.Entry.Lines[1].Amount = "-24.70", "-24.70"
+			c.Entry.Lines[0].Amount, c.Entry.Lines[0].Rate = "4.00", "6.1744"
+		},
+		"foreign VAT charged under reverse charge": func(c *posting.Candidate) {
+			*c = reverseChargeCandidate()
+			c.Voucher.VATMinor, c.Voucher.VATStated = 400, true
+		},
+		"VAT charged under a zero rate": func(c *posting.Candidate) { c.VAT.Rate = "0" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

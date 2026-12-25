@@ -49,6 +49,9 @@ type Voucher struct {
 	AmountMinor  int64
 	Currency     string
 	Date         string
+	// VATMinor is the VAT printed on the receipt. It counts only when VATStated is set.
+	VATMinor  int64
+	VATStated bool
 }
 
 // SupplierPolicy is the business owner's allowed account and VAT treatment for one supplier.
@@ -287,7 +290,8 @@ func approvedCoding(candidate Candidate) bool {
 
 	return expense.AccountID != "" && expense.AccountNumber > 0 &&
 		expense.AccountID == policy.ExpenseAccount && vatMatches(expense, policy.ExpenseVAT) &&
-		supportedVAT(candidate)
+		supportedVAT(candidate) && receiptVATMatches(candidate) &&
+		confirmableVAT(candidate, expense)
 }
 
 func paymentLines(
@@ -351,13 +355,34 @@ func convertedAmount(minor int64, number json.Number, currency string) (int64, b
 	}
 
 	rate, ok := decimal(number)
-	if !ok || rate.Sign() <= 0 {
+	if !ok || !plausibleRate(rate, currency) {
 		return 0, false
 	}
 
 	converted := rate.Mul(rate, new(big.Rat).SetInt64(minor))
 
 	return roundedMinorUnits(converted)
+}
+
+// plausibleRate refuses a rate that no real payment in this currency would have. Without it, some
+// rate always makes a foreign receipt fit an unrelated bank line. The ranges are DKK for one unit
+// and leave room for card fees. If the market leaves a range, the drafts are held for review.
+func plausibleRate(rate *big.Rat, currency string) bool {
+	limits, known := map[string][2]json.Number{
+		"EUR": {"7.20", "7.80"},
+		"USD": {"5.20", "7.80"},
+		"GBP": {"7.40", "10.00"},
+		"SEK": {"0.50", "0.85"},
+		"NOK": {"0.50", "0.85"},
+	}[currency]
+	if !known {
+		return false
+	}
+
+	low, lowOK := decimal(limits[0])
+	high, highOK := decimal(limits[1])
+
+	return lowOK && highOK && rate.Cmp(low) >= 0 && rate.Cmp(high) <= 0
 }
 
 // Round to the nearest minor unit, with half units rounded away from zero.

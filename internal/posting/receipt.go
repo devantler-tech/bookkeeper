@@ -44,10 +44,17 @@ var (
 	groupedDotDecimal   = regexp.MustCompile(`^[0-9]{1,3}(,[0-9]{3}){1,4}\.[0-9]{2}$`)
 	groupedCommaDecimal = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){1,4},[0-9]{2}$`)
 	currencyPattern     = regexp.MustCompile(`^[A-Z]{3}$`)
+
+	// A document that gives money back must never be read as a purchase.
+	refundPattern = regexp.MustCompile(
+		`(?i)\b(credit[\s-]*(note|memo|invoice)|kredit(nota|faktura)|refunded|refund\s+(receipt|amount|total)|` +
+			`refunderet|tilbagebetalt)\b`,
+	)
 )
 
 // ReceiptFields describe the approved layout of a supplier's voucher. Issuer and Recipient match
 // identifying text. Reference, IssuedDate, GrossAmount and Currency each capture one value.
+// VATAmount is optional and captures the printed VAT. Danish VAT is only booked when it is read.
 type ReceiptFields struct {
 	Issuer      string `json:"issuer"`
 	Recipient   string `json:"recipient"`
@@ -56,6 +63,7 @@ type ReceiptFields struct {
 	GrossAmount string `json:"grossAmount"`
 	Currency    string `json:"currency"`
 	DateLayout  string `json:"dateLayout"`
+	VATAmount   string `json:"vatAmount,omitempty"`
 }
 
 // ReceiptTemplate extracts purchase facts from one approved supplier's voucher format.
@@ -63,6 +71,7 @@ type ReceiptTemplate struct {
 	issuer, recipient *regexp.Regexp
 	reference, date   *regexp.Regexp
 	amount, currency  *regexp.Regexp
+	vat               *regexp.Regexp
 	dateLayout        string
 	pdfText           func(context.Context, []byte) (string, error)
 }
@@ -94,6 +103,13 @@ func NewReceiptTemplate(fields ReceiptFields) (*ReceiptTemplate, error) {
 
 	if fields.DateLayout == "" || len(fields.DateLayout) > maxPatternBytes {
 		return nil, errReceiptTemplate
+	}
+
+	if fields.VATAmount != "" {
+		template.vat = compileField(fields.VATAmount, 1)
+		if template.vat == nil {
+			return nil, errReceiptTemplate
+		}
 	}
 
 	template.dateLayout = fields.DateLayout
@@ -187,8 +203,7 @@ func boundedReceiptText(text string) (string, error) {
 func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 	var unrecognized Voucher
 
-	if len(text) > maxReceiptText || len(t.issuer.FindAllString(text, fieldMatchLimit)) != 1 ||
-		len(t.recipient.FindAllString(text, fieldMatchLimit)) != 1 {
+	if !t.isPurchase(text) {
 		return unrecognized, false
 	}
 
@@ -199,8 +214,8 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 		return unrecognized, false
 	}
 
-	amount, ok := readGross(captureOnce(t.amount, text))
-	if !ok {
+	amount, vat, readable := t.readAmounts(text)
+	if !readable {
 		return unrecognized, false
 	}
 
@@ -212,7 +227,27 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 	return Voucher{
 		AttachmentID: "", SHA256: "", PaymentRef: reference,
 		AmountMinor: amount, Currency: currency, Date: date.Format(dayLayout),
+		VATMinor: vat, VATStated: t.vat != nil,
 	}, true
+}
+
+// isPurchase checks the issuer and the recipient, and refuses documents that give money back.
+func (t *ReceiptTemplate) isPurchase(text string) bool {
+	return len(text) <= maxReceiptText && !refundPattern.MatchString(text) &&
+		len(t.issuer.FindAllString(text, fieldMatchLimit)) == 1 &&
+		len(t.recipient.FindAllString(text, fieldMatchLimit)) == 1
+}
+
+// readAmounts reads the total and the VAT in it. A layout without a VAT field gives zero VAT.
+func (t *ReceiptTemplate) readAmounts(text string) (int64, int64, bool) {
+	amount, readable := readAmount(captureOnce(t.amount, text))
+	if !readable || amount <= 0 || t.vat == nil {
+		return amount, 0, readable && amount > 0
+	}
+
+	vat, readable := readAmount(captureOnce(t.vat, text))
+
+	return amount, vat, readable && vat >= 0 && vat < amount
 }
 
 func captureOnce(pattern *regexp.Regexp, text string) string {
@@ -224,7 +259,7 @@ func captureOnce(pattern *regexp.Regexp, text string) string {
 	return strings.TrimSpace(found[0][1])
 }
 
-func readGross(value string) (int64, bool) {
+func readAmount(value string) (int64, bool) {
 	// Drop thousands separators only when the decimal marker and cents are explicit.
 	switch {
 	case groupedDotDecimal.MatchString(value):
@@ -237,7 +272,5 @@ func readGross(value string) (int64, bool) {
 		return 0, false
 	}
 
-	amount, ok := minorUnits(json.Number(strings.Replace(value, ",", ".", 1)))
-
-	return amount, ok && amount > 0
+	return minorUnits(json.Number(strings.Replace(value, ",", ".", 1)))
 }
