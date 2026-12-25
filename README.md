@@ -186,8 +186,8 @@ posting, and the known supplier's accounting treatment. This synthetic example s
 For a supplier that charges Danish VAT, add `vatAmount` to `receipt`, for example
 `"(?m)^VAT 25%: ([0-9.]+)$"`. Bookkeeper books Danish VAT only when the receipt prints that amount
 and it matches the approved rate. A layout can also read the VAT line of a reverse-charge or zero-rate
-supplier. A draft whose receipt then shows charged VAT stays available for review. Credit notes and
-refunds are never read as purchases.
+supplier. A draft whose receipt then shows charged VAT stays available for review. A document
+with a credit note or refund heading, or a refunded amount, is not read as a purchase.
 
 A run with a posting policy reads only the receipt folder. Install the chart a second time with
 `posting.mode=disabled` to keep collecting invoices from your other suppliers.
@@ -205,8 +205,9 @@ The shorter date window and
 the complete mail and bank scans must still yield one match. Foreign payments require Numina's
 draft to carry the original amount, currency and rate that reconcile to the bank debit in DKK.
 The rate must be plausible for the currency. EUR, USD, GBP, SEK and NOK are supported, and other
-currencies stay available for review. So does a foreign reverse-charge draft whose VAT depends on
-the order of rounding, since Bookkeeper could not verify it after booking.
+currencies stay available for review. So does a foreign reverse-charge draft when rounding the VAT
+in the original currency and in DKK gives different amounts, since Bookkeeper could not verify it
+after booking. This is common, so expect to book some of these yourself.
 
 Automatic posting requires both the receipt date and the email arrival time to
 be on or after `--since` and the posting policy's start. The posting pass also

@@ -304,10 +304,9 @@ func supportedVAT(current Candidate) bool {
 }
 
 // receiptVATMatches compares the VAT printed on the receipt with the approved code. Danish VAT is
-// deducted only when the receipt shows it. Other codes must not hide VAT the supplier charged.
+// deducted only when the receipt shows it. A reverse-charge or zero-rate code must not hide VAT that
+// the supplier charged. Without a code, the full amount is an expense and no VAT is deducted.
 func receiptVATMatches(current Candidate) bool {
-	const percentScale = 100
-
 	if current.Policy.ExpenseVAT == "" {
 		return true
 	}
@@ -321,14 +320,25 @@ func receiptVATMatches(current Candidate) bool {
 		return !current.Voucher.VATStated || current.Voucher.VATMinor == 0
 	}
 
-	tax := new(big.Rat).Mul(big.NewRat(current.Voucher.AmountMinor, 1), rate)
+	return current.Voucher.VATStated && danishVATFits(current.Voucher, rate)
+}
+
+// danishVATFits compares the printed VAT with the share of the total that the rate gives.
+func danishVATFits(voucher Voucher, rate *big.Rat) bool {
+	const percentScale = 100
+
+	tax := new(big.Rat).Mul(big.NewRat(voucher.AmountMinor, 1), rate)
 	expected, fits := roundedMinorUnits(
 		tax.Quo(tax, new(big.Rat).Add(rate, big.NewRat(percentScale, 1))),
 	)
-	difference := current.Voucher.VATMinor - expected
+	difference := voucher.VATMinor - expected
 
 	// A supplier that rounds each receipt line can differ by one minor unit.
-	return fits && current.Voucher.VATStated && difference >= -1 && difference <= 1
+	if !fits || (voucher.VATMinor == 0 && expected != 0) {
+		return false
+	}
+
+	return difference >= -1 && difference <= 1
 }
 
 // confirmableVAT holds a foreign reverse-charge draft when the VAT depends on whether the original
@@ -350,17 +360,16 @@ func confirmableVAT(current Candidate, expense numina.JournalLine) bool {
 
 	share := rate.Quo(rate, big.NewRat(percentScale, 1))
 
-	original := new(big.Rat).Mul(share, big.NewRat(current.Voucher.AmountMinor, 1))
-	if !original.IsInt() || !original.Num().IsInt64() {
-		return false
-	}
+	original, fits := roundedMinorUnits(
+		new(big.Rat).Mul(share, big.NewRat(current.Voucher.AmountMinor, 1)),
+	)
 
 	fromOriginal, originalOK := convertedAmount(
-		original.Num().Int64(), expense.Rate, expense.Currency,
+		original, expense.Rate, expense.Currency,
 	)
 	fromDKK, dkkOK := roundedMinorUnits(new(big.Rat).Mul(share, big.NewRat(gross, 1)))
 
-	return originalOK && dkkOK && fromOriginal == fromDKK
+	return fits && originalOK && dkkOK && fromOriginal == fromDKK
 }
 
 func buyerAccountsForVAT(vat numina.VATCode) bool {

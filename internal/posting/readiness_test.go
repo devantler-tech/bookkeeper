@@ -21,6 +21,7 @@ const (
 	dkk          = "DKK"
 	usd          = "USD"
 	eur          = "EUR"
+	sek          = "SEK"
 	grossDKK     = "123.44"
 	bankCredit   = "-123.44"
 	booked       = "booked"
@@ -136,7 +137,11 @@ func TestBookingNeedsEveryApprovedFact(t *testing.T) {
 		"draft dated after the payment":      func(c *posting.Candidate) { c.Entry.Date = "2026-03-04" },
 		"receipt without its VAT":            func(c *posting.Candidate) { c.Voucher.VATStated = false },
 		"receipt with no VAT charged":        func(c *posting.Candidate) { c.Voucher.VATMinor = 0 },
-		"receipt with other VAT":             func(c *posting.Candidate) { c.Voucher.VATMinor = 2471 },
+		"tiny receipt with no VAT charged": func(c *posting.Candidate) {
+			c.Voucher.AmountMinor, c.Voucher.VATMinor = 5, 0
+			c.Entry.Lines[0].Amount, c.Entry.Lines[1].Amount, c.Bank.Amount = "0.05", "-0.05", "-0.05"
+		},
+		"receipt with other VAT": func(c *posting.Candidate) { c.Voucher.VATMinor = 2471 },
 	}
 
 	tests := make([]readinessCase, 0, len(cases))
@@ -174,7 +179,7 @@ func TestForeignPaymentsNeedAPlausibleRate(t *testing.T) {
 		{eur, "6.80", "-680.00", posting.Hold},
 		{"GBP", "8.60", "-860.00", posting.Attach},
 		{"GBP", "12", "-1200.00", posting.Hold},
-		{"SEK", "0.68", "-68.00", posting.Attach},
+		{sek, "0.68", "-68.00", posting.Attach},
 		{"NOK", "0.64", "-64.00", posting.Attach},
 		{"NOK", "6.40", "-640.00", posting.Hold},
 	} {

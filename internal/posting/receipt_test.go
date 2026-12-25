@@ -68,14 +68,22 @@ func TestReceiptTemplateRefusesMoneyBack(t *testing.T) {
 
 	for _, line := range []string{
 		"CREDIT NOTE", "Credit memo", "Kreditnota", "Kreditfaktura", "Refunded: 123.44 DKK",
-		"Refund receipt", "Refunderet: 123,44 kr.", "Tilbagebetalt 123,44 kr.",
+		"Refund receipt", "REFUND",
+		"Refund issued 2026-03-01", "Refund to Visa 4242", "Credit Notes", "Credit\u00a0note", "Kredit nota",
+		"Kreditnotaen", "Tilbagebetaling", "Refundering", "Document type: Credit note",
+		"Amount refunded: 50.00 DKK", "Your refund of 0.50 DKK.",
+		"Refunderet: 123,44 kr.", "Tilbagebetalt 123,44 kr.",
 	} {
 		if _, matched := template.ReadText(receipt + line); matched {
 			t.Errorf("a document with %q was read as a purchase", line)
 		}
 	}
 
-	for _, line := range []string{"See our refund policy", "Paid by credit card", "Non-refundable"} {
+	for _, line := range []string{
+		"See our refund policy", "Paid by credit card", "Non-refundable",
+		"Payments cannot be refunded.", "Amount refunded: 0.00 DKK", "Refunded: 0,00 kr.", "Refund policy",
+		"If you cancel within 14 days we issue a credit note.", "Beløbet bliver ikke refunderet.",
+	} {
 		if _, matched := template.ReadText(receipt + line); !matched {
 			t.Errorf("a purchase with %q was refused", line)
 		}

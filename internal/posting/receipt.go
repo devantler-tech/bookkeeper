@@ -27,6 +27,10 @@ const (
 	fieldMatchLimit = 2
 )
 
+// refundWords recognize money that is given back, in English or Danish.
+const refundWords = `(?:credit[ -]?(?:note|memo|invoice)s?|kredit[ -]?(?:nota|faktura)\pL*|` +
+	`refund(?:s|ed)?|refunder(?:et|ing)\pL*|tilbagebetal\pL*)`
+
 var (
 	// ErrReceiptUnreadable means no text could be taken from the PDF.
 	ErrReceiptUnreadable = errors.New("receipt PDF cannot be read")
@@ -45,11 +49,12 @@ var (
 	groupedCommaDecimal = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){1,4},[0-9]{2}$`)
 	currencyPattern     = regexp.MustCompile(`^[A-Z]{3}$`)
 
-	// A document that gives money back must never be read as a purchase.
-	refundPattern = regexp.MustCompile(
-		`(?i)\b(credit[\s-]*(note|memo|invoice)|kredit(nota|faktura)|refunded|refund\s+(receipt|amount|total)|` +
-			`refunderet|tilbagebetalt)\b`,
+	refundPattern = regexp.MustCompile(`(?i)\b` + refundWords + `\b`)
+	refundHeading = regexp.MustCompile(
+		`(?i)^(?:` + refundWords + `(?:$|[^\pL].*)|.*\b` + refundWords + `)$`,
 	)
+	refundPolicy  = regexp.MustCompile(`(?i)\b(?:policy|policies|terms|politik|vilkår)\b`)
+	nonZeroAmount = regexp.MustCompile(`[1-9][0-9.,]*[.,][0-9]{2}\b|\b0[.,](?:0[1-9]|[1-9][0-9])\b`)
 )
 
 // ReceiptFields describe the approved layout of a supplier's voucher. Issuer and Recipient match
@@ -233,9 +238,33 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 
 // isPurchase checks the issuer and the recipient, and refuses documents that give money back.
 func (t *ReceiptTemplate) isPurchase(text string) bool {
-	return len(text) <= maxReceiptText && !refundPattern.MatchString(text) &&
+	return len(text) <= maxReceiptText && !givesMoneyBack(text) &&
 		len(t.issuer.FindAllString(text, fieldMatchLimit)) == 1 &&
 		len(t.recipient.FindAllString(text, fieldMatchLimit)) == 1
+}
+
+// givesMoneyBack finds a heading or an amount about a credit note or refund. Small print that only
+// explains refunds in a sentence does not count.
+func givesMoneyBack(text string) bool {
+	for line := range strings.Lines(text) {
+		line = strings.Join(strings.Fields(line), " ")
+		if !refundPattern.MatchString(line) {
+			continue
+		}
+
+		if nonZeroAmount.MatchString(line) {
+			return true
+		}
+
+		sentence := strings.HasSuffix(line, ".") || refundPolicy.MatchString(line)
+		zeroRefund := strings.Contains(line, "0.00") || strings.Contains(line, "0,00")
+
+		if !sentence && !zeroRefund && refundHeading.MatchString(line) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // readAmounts reads the total and the VAT in it. A layout without a VAT field gives zero VAT.

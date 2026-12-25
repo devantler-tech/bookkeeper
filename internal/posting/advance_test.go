@@ -220,6 +220,22 @@ func foreignCandidate() posting.Candidate {
 	return foreign
 }
 
+func TestForeignReverseChargeIsReadyWhenRoundingAgrees(t *testing.T) {
+	t.Parallel()
+
+	swedish := reverseChargeCandidate()
+	swedish.Policy.MaxAmountMinor = 100_000
+	swedish.Voucher.AmountMinor, swedish.Voucher.Currency = 10001, sek
+	swedish.Entry.Lines[0].Amount, swedish.Entry.Lines[0].Currency = "100.01", sek
+	swedish.Entry.Lines[0].Rate = "0.65"
+	swedish.Bank.Amount, swedish.Entry.Lines[1].Amount = "-65.01", "-65.01"
+	linkAttachment(&swedish)
+
+	if got := posting.NextAction(swedish); got != posting.Book {
+		t.Fatalf("NextAction() = %v, want %v", got, posting.Book)
+	}
+}
+
 func addReverseChargeVATSplit(current *posting.Candidate) {
 	current.Entry.Lines[0].AmountDKK = grossDKK
 	code := new(current.Policy.ExpenseVAT)
