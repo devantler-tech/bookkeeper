@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/emersion/go-msgauth v0.7.1
-	github.com/giraffesyo/pdf v0.9.0
+	github.com/giraffesyo/pdf v0.10.0
 	golang.org/x/net v0.65.0
 )
 
