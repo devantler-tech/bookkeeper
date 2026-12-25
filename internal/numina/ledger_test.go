@@ -189,6 +189,9 @@ func openFixtureLedger(t *testing.T, server *httptest.Server) *numina.Ledger {
 func TestLedgerReadsOneExactVATTreatment(t *testing.T) {
 	t.Parallel()
 
+	const purchaseCode = `{"vat_code":"I25","vat_type":"purchase_tax","direction":"purchase",` +
+		`"treatment":"standard","amount_basis":"gross"`
+
 	var unavailable numina.VATCode
 
 	for _, test := range []struct {
@@ -197,14 +200,19 @@ func TestLedgerReadsOneExactVATTreatment(t *testing.T) {
 		want  numina.VATCode
 	}{
 		{
-			"configured code", `[{"vat_code":"I25","vat_type":"purchase_tax","rate":25},{"vat_code":"Z0","rate":0}]`,
-			numina.VATCode{Code: "I25", Type: "purchase_tax", Rate: "25"},
+			"configured code", `[` + purchaseCode + `,"rate":25},{"vat_code":"Z0","rate":0}]`,
+			numina.VATCode{
+				Code: "I25", Direction: "purchase", Treatment: "standard", AmountBasis: "gross", Rate: "25",
+			},
 		},
 		{"another code", `[{"vat_code":"U25","rate":25}]`, unavailable},
-		{"missing rate", `[{"vat_code":"I25","vat_type":"purchase_tax"}]`, unavailable},
-		{"missing type", `[{"vat_code":"I25","rate":25}]`, unavailable},
+		{"missing rate", `[` + purchaseCode + `}]`, unavailable},
 		{
-			"duplicate code", `[{"vat_code":"I25","vat_type":"purchase_tax","rate":25},{"vat_code":"I25","rate":0}]`,
+			"missing treatment", `[{"vat_code":"I25","direction":"purchase","treatment":null,` +
+				`"amount_basis":"gross","rate":25}]`, unavailable,
+		},
+		{
+			"duplicate code", `[` + purchaseCode + `,"rate":25},{"vat_code":"I25","rate":0}]`,
 			unavailable,
 		},
 	} {

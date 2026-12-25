@@ -49,9 +49,10 @@ type PostingMailbox interface {
 	Download(ctx context.Context, part mail.Part, limit int64) ([]byte, error)
 }
 
-// PostingSummary contains counts only. Unrecognized or conflicting files remain available for review.
+// PostingSummary contains counts only. Unread or conflicting files remain available for review.
 type PostingSummary struct {
 	Mails         int `json:"mailsExamined"`
+	Unread        int `json:"mailsWithUnreadReceipts"`
 	Pending       int `json:"vouchersPending"`
 	Ambiguous     int `json:"vouchersAmbiguous"`
 	Eligible      int `json:"vouchersEligible"`
@@ -71,6 +72,19 @@ type purchase struct {
 	part        mail.Part
 	eligible    bool
 	conflicting bool
+}
+
+// unreadReceipt is a signed PDF whose purchase facts are unknown.
+type unreadReceipt struct {
+	received time.Time
+	policy   posting.SupplierPolicy
+}
+
+// purchaseScan collects the purchases in the bounded voucher window.
+type purchaseScan struct {
+	since     time.Time
+	purchases map[purchaseKey]purchase
+	unread    []unreadReceipt
 }
 
 // Reconcile re-reads the bounded voucher window on every run. This allows a previously uploaded
@@ -103,12 +117,20 @@ func Reconcile(
 
 	summary.Mails = len(messages)
 
-	purchases, err := scanPurchases(ctx, box, messages, profiles, options.Since)
+	scan := purchaseScan{
+		since:     options.Since,
+		purchases: make(map[purchaseKey]purchase),
+		unread:    nil,
+	}
+
+	err = scan.readMessages(ctx, box, messages, profiles)
 	if err != nil {
 		return summary, err
 	}
 
-	return reconcilePurchases(ctx, box, inbox, ledger, purchases, summary, allowPosting)
+	summary.Unread = scan.holdUnread()
+
+	return reconcilePurchases(ctx, box, inbox, ledger, scan.purchases, summary, allowPosting)
 }
 
 func sourceBySender(sources []PostingSource) (map[string]PostingSource, error) {
@@ -166,15 +188,12 @@ func readPostingMail(
 	return messages, nil
 }
 
-func scanPurchases(
+func (scan *purchaseScan) readMessages(
 	ctx context.Context,
 	box PostingMailbox,
 	messages []mail.SupplierMessage,
 	profiles map[string]PostingSource,
-	since time.Time,
-) (map[purchaseKey]purchase, error) {
-	purchases := make(map[purchaseKey]purchase)
-
+) error {
 	for _, message := range messages {
 		if len(message.From) != 1 {
 			continue
@@ -191,87 +210,147 @@ func scanPurchases(
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("verify supplier message: %w", err)
+			return fmt.Errorf("verify supplier message: %w", err)
 		}
 
 		if len(digests) == 0 {
 			continue
 		}
 
-		err = examineAttachments(
-			ctx,
-			box,
-			message,
-			digests,
-			profile,
-			since,
-			purchases,
-		)
+		err = scan.examineAttachments(ctx, box, message, digests, profile)
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 
-	return purchases, nil
+	return nil
 }
 
-func examineAttachments(
+func (scan *purchaseScan) examineAttachments(
 	ctx context.Context,
 	box PostingMailbox,
 	message mail.SupplierMessage,
 	digests map[[sha256.Size]byte]bool,
 	profile PostingSource,
-	since time.Time,
-	purchases map[purchaseKey]purchase,
 ) error {
-	eligibleDate := since.UTC().Format(time.DateOnly)
-	eligibleMail := !message.ReceivedAt.Before(since)
+	var found receiptsFound
 
 	for _, part := range message.Attachments {
-		contentType, accepted := voucherType(part)
-		if !accepted || contentType != typePDF {
-			continue
-		}
-
-		data, err := box.Download(ctx, part, MaxBytes)
+		data, err := signedPDF(ctx, box, part, digests)
 		if err != nil {
-			return fmt.Errorf("download voucher for matching: %w", err)
+			return err
 		}
 
-		if !digests[sha256.Sum256(data)] {
+		if data == nil {
 			continue
 		}
 
-		evidence, ok := profile.Template.ReadPDF(ctx, data)
-		if !ok {
-			continue
-		}
+		evidence, err := profile.Template.ReadPDF(ctx, data)
 
-		eligible := eligibleMail && evidence.Date >= eligibleDate
+		switch {
+		case err == nil:
+			found.recognized = true
 
-		key := purchaseKey{
-			evidence: evidence,
-			policy:   profile.Policy,
+			scan.add(message, part, evidence, profile.Policy)
+		case errors.Is(err, posting.ErrReceiptUnreadable):
+			found.unreadable = true
+		case errors.Is(err, posting.ErrReceiptLayout):
+			found.otherLayout = true
+		default:
+			return fmt.Errorf("read supplier receipt: %w", err)
 		}
-		if existing, found := purchases[key]; found {
-			// A repeated copy can qualify for posting after an older copy supplied evidence.
-			existing.eligible = existing.eligible || eligible
-			purchases[key] = existing
+	}
 
-			continue
-		}
-
-		current := purchase{
-			purchaseKey: key,
-			part:        part,
-			eligible:    eligible,
-			conflicting: false,
-		}
-		markConflicts(purchases, &current)
-		purchases[key] = current
+	if found.missedPurchase() {
+		scan.unread = append(
+			scan.unread,
+			unreadReceipt{received: message.ReceivedAt, policy: profile.Policy},
+		)
 	}
 
 	return nil
+}
+
+// receiptsFound describes the signed PDFs of one mail.
+type receiptsFound struct {
+	recognized, unreadable, otherLayout bool
+}
+
+// missedPurchase reports whether the mail may hold a purchase that was not read. Suppliers often
+// send the invoice next to the receipt, so a PDF in another layout only counts when the mail holds
+// no receipt.
+func (found receiptsFound) missedPurchase() bool {
+	return found.unreadable || (found.otherLayout && !found.recognized)
+}
+
+// signedPDF returns nothing for an attachment that is not a PDF from the signed message.
+func signedPDF(
+	ctx context.Context,
+	box PostingMailbox,
+	part mail.Part,
+	digests map[[sha256.Size]byte]bool,
+) ([]byte, error) {
+	contentType, accepted := voucherType(part)
+	if !accepted || contentType != typePDF {
+		return nil, nil
+	}
+
+	data, err := box.Download(ctx, part, MaxBytes)
+	if err != nil {
+		return nil, fmt.Errorf("download voucher for matching: %w", err)
+	}
+
+	if !digests[sha256.Sum256(data)] {
+		return nil, nil
+	}
+
+	return data, nil
+}
+
+func (scan *purchaseScan) add(
+	message mail.SupplierMessage,
+	part mail.Part,
+	evidence posting.Voucher,
+	policy posting.SupplierPolicy,
+) {
+	eligible := !message.ReceivedAt.Before(scan.since) &&
+		evidence.Date >= scan.since.UTC().Format(time.DateOnly)
+
+	key := purchaseKey{evidence: evidence, policy: policy}
+	if existing, found := scan.purchases[key]; found {
+		// A repeated copy can qualify for posting after an older copy supplied evidence.
+		existing.eligible = existing.eligible || eligible
+		scan.purchases[key] = existing
+
+		return
+	}
+
+	current := purchase{purchaseKey: key, part: part, eligible: eligible, conflicting: false}
+	markConflicts(scan.purchases, &current)
+	scan.purchases[key] = current
+}
+
+// holdUnread keeps a voucher for review when an unread receipt could belong to the same card
+// payment. It returns how many unread receipts arrived since the start date.
+func (scan *purchaseScan) holdUnread() int {
+	count := 0
+
+	for _, receipt := range scan.unread {
+		if !receipt.received.Before(scan.since) {
+			count++
+		}
+
+		for key, known := range scan.purchases {
+			if posting.CouldHideBankLine(
+				receipt.received, receipt.policy, known.evidence, known.policy,
+			) {
+				known.conflicting = true
+				scan.purchases[key] = known
+			}
+		}
+	}
+
+	return count
 }
 
 func markConflicts(purchases map[purchaseKey]purchase, current *purchase) {

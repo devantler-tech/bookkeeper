@@ -34,7 +34,7 @@ var (
 
 // UsePDFSocket sends receipts to a worker in its own container.
 func (t *ReceiptTemplate) UsePDFSocket(path string) {
-	t.pdfText = func(ctx context.Context, data []byte) (string, bool) {
+	t.pdfText = func(ctx context.Context, data []byte) (string, error) {
 		return readPDFFromSocket(ctx, path, data)
 	}
 }
@@ -53,12 +53,14 @@ func CheckReceiptPDFSocket(ctx context.Context, path string) bool {
 	return conn.Close() == nil
 }
 
-func readPDFFromSocket(ctx context.Context, path string, data []byte) (string, bool) {
+// readPDFFromSocket reports a worker that cannot be reached as an error of its own. A worker that
+// accepts the PDF and gives no text could not read it.
+func readPDFFromSocket(ctx context.Context, path string, data []byte) (string, error) {
 	var dialer net.Dialer
 
 	conn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
-		return "", false
+		return "", ErrReceiptWorker
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -67,17 +69,20 @@ func readPDFFromSocket(ctx context.Context, path string, data []byte) (string, b
 
 	socket, ok := conn.(*net.UnixConn)
 	if !ok {
-		return "", false
+		return "", ErrReceiptWorker
 	}
 
 	_, err = socket.Write(data)
 	if err != nil || socket.CloseWrite() != nil {
-		return "", false
+		return "", ErrReceiptUnreadable
 	}
 
 	text, err := io.ReadAll(io.LimitReader(socket, maxReceiptText+1))
+	if err != nil {
+		return "", ErrReceiptUnreadable
+	}
 
-	return string(text), err == nil && len(text) > 0 && len(text) <= maxReceiptText
+	return boundedReceiptText(string(text))
 }
 
 // ServeReceiptPDFSocket accepts one receipt at a time and runs the existing bounded extractor.
@@ -101,7 +106,10 @@ func ServeReceiptPDFSocket(ctx context.Context, path, executable string) error {
 			return fmt.Errorf("accept receipt: %w", err)
 		}
 
-		serveReceiptPDFRequest(ctx, conn, executable)
+		err = serveReceiptPDFRequest(ctx, conn, executable)
+		if err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -161,7 +169,8 @@ func removeStaleReceiptPDFSocket(ctx context.Context, path string) error {
 	return nil
 }
 
-func serveReceiptPDFRequest(ctx context.Context, conn net.Conn, executable string) {
+// serveReceiptPDFRequest fails only when the extractor cannot be started, which ends the server.
+func serveReceiptPDFRequest(ctx context.Context, conn net.Conn, executable string) error {
 	defer func() { _ = conn.Close() }()
 
 	ctx, cancel := context.WithTimeout(ctx, receiptTimeout)
@@ -169,16 +178,22 @@ func serveReceiptPDFRequest(ctx context.Context, conn net.Conn, executable strin
 
 	deadline, _ := ctx.Deadline()
 	if conn.SetDeadline(deadline) != nil {
-		return
+		return nil
 	}
 
 	data, valid := readReceiptPDFBytes(conn)
 	if !valid {
-		return
+		return nil
 	}
 
-	receipt, ok := readPDFInWorker(ctx, executable, data)
-	if ok {
+	receipt, err := readPDFInWorker(ctx, executable, data)
+	if errors.Is(err, ErrReceiptWorker) {
+		return err
+	}
+
+	if err == nil {
 		_, _ = io.WriteString(conn, receipt)
 	}
+
+	return nil
 }

@@ -146,9 +146,9 @@ receipt folder. Use `posting.mode=disabled` for the regular upload-only collecto
 key limited to `documents:write`. Bookkeeper verifies its company through the key's identity
 endpoint. The separate ledger key reads the company, transactions, journal, attachments and
 accounting years. It reads the company's VAT codes, treatment and rates to verify the amounts
-Numina booked for domestic purchases and supported reverse-charge entries. Entries with missing,
-unsupported or conflicting VAT evidence stay available for review. Use draft-update and booking
-rights only for `posting.mode=post`.
+Numina booked. Bookkeeper books only VAT it can verify: Danish purchases in DKK, reverse charge,
+EU acquisitions and zero-rate codes. A draft with any other or missing VAT treatment is not booked
+and stays available for review. Use draft-update and booking rights only for `posting.mode=post`.
 
 The policy identifies the Numina company, the verified mail folder, the first day eligible for
 posting, and the known supplier's accounting treatment. This synthetic example shows the shape.
@@ -214,6 +214,12 @@ read of the attached draft. Bookkeeper verifies the booked voucher afterward and
 receipts for up to 35 days, giving drafts time to become ready. It also checks older overlapping
 receipts for conflicts. Ambiguous matches remain available for review. Conflicting documents,
 scanned PDFs and unsupported layouts remain in the receipt folder.
+
+A signed receipt that cannot be read may belong to the same card payment as one that can. With
+`allowCardMatch`, Bookkeeper then holds the supplier's receipts from the days around it, and
+`mailsWithUnreadReceipts` in the summary counts such mails. Book the unread receipt by hand and move
+its mail out of the folder to release the others. An invoice sent in the same mail as a readable
+receipt does not hold anything. If the PDF worker is unavailable, the run fails.
 
 Automatic attachment and posting use the strong revision returned by the draft read. Verify in
 the Numina sandbox that both write endpoints reject a stale revision with HTTP 412 before

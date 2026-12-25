@@ -20,12 +20,12 @@ func RunReceiptPDFWorker(input io.Reader, output io.Writer) int {
 		return 1
 	}
 
-	text, ok := extractReceiptText(context.Background(), data)
-	if !ok {
+	text, err := extractReceiptText(context.Background(), data)
+	if err != nil {
 		return 1
 	}
 
-	_, err := io.WriteString(output, text)
+	_, err = io.WriteString(output, text)
 	if err != nil {
 		return 1
 	}
@@ -39,7 +39,7 @@ func readReceiptPDFBytes(input io.Reader) ([]byte, bool) {
 	return data, err == nil && len(data) > 0 && len(data) <= maxReceiptBytes
 }
 
-func readPDFInWorker(ctx context.Context, executable string, data []byte) (string, bool) {
+func readPDFInWorker(ctx context.Context, executable string, data []byte) (string, error) {
 	// CommandContext stops parser work that cannot observe cancellation within the PDF library.
 	command := exec.CommandContext(ctx, executable, ReceiptPDFWorkerArg)
 	command.Stdin = bytes.NewReader(data)
@@ -47,9 +47,16 @@ func readPDFInWorker(ctx context.Context, executable string, data []byte) (strin
 	command.WaitDelay = pdfWorkerPipeTimeout
 
 	output, err := command.Output()
-	if err != nil {
-		return "", false
+
+	// A process that never started is a broken worker. One that failed or ran out of time or
+	// memory could not read this PDF.
+	if err != nil && command.Process == nil && ctx.Err() == nil {
+		return "", ErrReceiptWorker
 	}
 
-	return string(output), len(output) <= maxReceiptText
+	if err != nil {
+		return "", ErrReceiptUnreadable
+	}
+
+	return boundedReceiptText(string(output))
 }

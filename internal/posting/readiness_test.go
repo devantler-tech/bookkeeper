@@ -264,7 +264,13 @@ func candidate() posting.Candidate {
 		Years: []numina.AccountingYear{
 			{Start: "2026-01-01", End: "2026-12-31", Closed: new(false)},
 		},
-		VAT: numina.VATCode{Code: "I25", Type: "purchase_tax", Rate: "25"},
+		VAT: purchaseVAT("I25", "standard", "gross", "25"),
+	}
+}
+
+func purchaseVAT(code, treatment, basis string, rate json.Number) numina.VATCode {
+	return numina.VATCode{
+		Code: code, Direction: "purchase", Treatment: treatment, AmountBasis: basis, Rate: rate,
 	}
 }
 

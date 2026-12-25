@@ -219,11 +219,14 @@ func (c *Ledger) AccountingYears(ctx context.Context) ([]AccountingYear, error) 
 	return periods.Years, err
 }
 
-// VATCode describes the treatment and percentage rate configured by the company.
+// VATCode describes the treatment and percentage rate configured by the company. Numina uses the
+// same reporting type for ordinary and reverse-charge purchases, so only Treatment tells them apart.
 type VATCode struct {
-	Code string      `json:"vat_code"`
-	Type string      `json:"vat_type"`
-	Rate json.Number `json:"rate"`
+	Code        string      `json:"vat_code"`
+	Direction   string      `json:"direction"`
+	Treatment   string      `json:"treatment"`
+	AmountBasis string      `json:"amount_basis"`
+	Rate        json.Number `json:"rate"`
 }
 
 // VAT reads the company's treatment when exactly one complete entry defines the code.
@@ -244,7 +247,8 @@ func (c *Ledger) VAT(ctx context.Context, code string) (VATCode, error) {
 			continue
 		}
 
-		if match.Code != "" || entry.Type == "" || entry.Rate == "" {
+		if match.Code != "" || entry.Direction == "" || entry.Treatment == "" ||
+			entry.AmountBasis == "" || entry.Rate == "" {
 			return unavailable, nil
 		}
 

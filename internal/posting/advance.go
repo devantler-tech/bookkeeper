@@ -205,7 +205,7 @@ func bookedVATMatches(current Candidate, expense, credit numina.JournalLine, gro
 	}
 
 	rate, rateOK := decimal(current.VAT.Rate)
-	if current.VAT.Code != code || !rateOK || rate.Sign() < 0 {
+	if !rateOK || !supportedVAT(current) {
 		return false
 	}
 
@@ -242,7 +242,7 @@ func expectedVATAmounts(
 		return nil, false
 	}
 
-	reverseCharge := current.VAT.Type == "reverse_charge_sales"
+	reverseCharge := buyerAccountsForVAT(current.VAT)
 
 	// Numina splits domestic VAT from the gross purchase. Reverse charge uses the net amount.
 	denominator := big.NewRat(percentScale, 1)
@@ -265,16 +265,46 @@ func expectedVATAmounts(
 }
 
 func bookedVATBaseMatches(current Candidate, expense numina.JournalLine) bool {
-	switch current.VAT.Type {
-	case "purchase_tax":
+	if !buyerAccountsForVAT(current.VAT) {
 		return expense.Currency == localCurrency
-	case "reverse_charge_sales":
-		amount, ok := minorUnits(expense.Amount)
+	}
 
-		return ok && amount == current.Voucher.AmountMinor
-	default:
+	amount, ok := minorUnits(expense.Amount)
+
+	return ok && amount == current.Voucher.AmountMinor
+}
+
+// supportedVAT reports whether the posting made with the approved code can be verified afterwards.
+// Booking is final, so an unsupported treatment has to hold the draft before it is booked.
+func supportedVAT(current Candidate) bool {
+	if current.Policy.ExpenseVAT == "" {
+		return true
+	}
+
+	vat := current.VAT
+
+	rate, ok := decimal(vat.Rate)
+	if vat.Code != current.Policy.ExpenseVAT || vat.Direction != "purchase" || !ok ||
+		rate.Sign() < 0 {
 		return false
 	}
+
+	// A zero rate adds no VAT lines, whatever the treatment.
+	if rate.Sign() == 0 {
+		return true
+	}
+
+	if buyerAccountsForVAT(vat) {
+		return vat.AmountBasis == "net"
+	}
+
+	// Danish VAT is split from the gross amount and is only verified in the local currency.
+	return vat.Treatment == "standard" && vat.AmountBasis == "gross" &&
+		current.Voucher.Currency == localCurrency
+}
+
+func buyerAccountsForVAT(vat numina.VATCode) bool {
+	return vat.Treatment == "reverse_charge" || vat.Treatment == "eu_acquisition"
 }
 
 func bookedVATSplitsMatch(

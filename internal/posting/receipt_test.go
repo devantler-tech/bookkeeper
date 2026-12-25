@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/devantler-tech/bookkeeper/internal/posting"
 	"github.com/giraffesyo/pdf/pdftest"
@@ -83,21 +86,22 @@ func TestReceiptTemplateReadsTheUploadedPDF(t *testing.T) {
 	hash := sha256.Sum256(document)
 	template := receiptTemplate(t)
 
-	voucher, matched := template.ReadPDF(t.Context(), document)
-	if !matched || voucher.SHA256 != hex.EncodeToString(hash[:]) || voucher.AmountMinor != 100000 {
+	voucher, err := template.ReadPDF(t.Context(), document)
+	if err != nil || voucher.SHA256 != hex.EncodeToString(hash[:]) ||
+		voucher.AmountMinor != 100000 {
 		t.Fatal("expected receipt facts bound to the exact PDF bytes")
 	}
 
-	_, matched = template.ReadPDF(t.Context(), document[:len(document)/2])
-	if matched {
+	_, err = template.ReadPDF(t.Context(), document[:len(document)/2])
+	if !errors.Is(err, posting.ErrReceiptUnreadable) {
 		t.Fatal("a truncated PDF should never qualify for posting")
 	}
 
 	template.UsePDFSocket(filepath.Join(t.TempDir(), "missing.sock"))
 
-	_, matched = template.ReadPDF(t.Context(), document)
-	if matched {
-		t.Fatal("an unavailable sidecar should leave the receipt for review")
+	_, err = template.ReadPDF(t.Context(), document)
+	if !errors.Is(err, posting.ErrReceiptWorker) {
+		t.Fatal("an unavailable sidecar must not look like an unreadable receipt")
 	}
 }
 
@@ -118,8 +122,8 @@ func TestReceiptTemplateReadsVisibleFormText(t *testing.T) {
 		pdftest.Stream(appearance, "BT /F1 12 Tf 0 8 Td (Synthetic Vendor) Tj ET"),
 	)
 
-	voucher, matched := receiptTemplate(t).ReadPDF(t.Context(), document)
-	if !matched || voucher.AmountMinor != 100000 {
+	voucher, err := receiptTemplate(t).ReadPDF(t.Context(), document)
+	if err != nil || voucher.AmountMinor != 100000 {
 		t.Fatal(
 			"expected to recognize a receipt with its vendor printed in a visible form annotation",
 		)
@@ -132,7 +136,7 @@ func TestReceiptTemplateReadsVisibleFormText(t *testing.T) {
 		t.Fatal("expected the worker to extract the visible form text")
 	}
 
-	voucher, matched = receiptTemplate(t).ReadText(workerOutput.String())
+	voucher, matched := receiptTemplate(t).ReadText(workerOutput.String())
 	if !matched || voucher.AmountMinor != 100000 {
 		t.Fatal("expected the worker output to retain the exact voucher facts")
 	}
@@ -155,4 +159,88 @@ func receiptTemplate(t *testing.T) *posting.ReceiptTemplate {
 	}
 
 	return template
+}
+
+func TestReceiptSocketTellsAnUnreadablePDFFromABrokenWorker(t *testing.T) {
+	t.Parallel()
+
+	const receipt = "Synthetic Vendor\nBill to: Test Company 001\nReference: SYNTHETIC-4812\n" +
+		"Issued: 2026-03-01\nTotal paid: 123.44 DKK\n"
+
+	for _, test := range []struct {
+		name, script string
+		want         error
+	}{
+		{"receipt", "cat >/dev/null\nprintf '%s' '" + receipt + "'\n", nil},
+		{"other layout", "cat >/dev/null\necho invoice\n", posting.ErrReceiptLayout},
+		{"scanned page", "cat >/dev/null\n", posting.ErrReceiptUnreadable},
+		{"extractor failure", "cat >/dev/null\nexit 1\n", posting.ErrReceiptUnreadable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			folder := t.TempDir()
+			extractor := filepath.Join(folder, "extractor")
+
+			script := []byte("#!/bin/sh\n" + test.script)
+
+			err := os.WriteFile(extractor, script, 0o700) //nolint:gosec // Must be executable.
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			template, _ := serveReceipts(t, extractor)
+
+			_, err = template.ReadPDF(t.Context(), []byte("synthetic"))
+			if !errors.Is(err, test.want) {
+				t.Fatalf("ReadPDF() error = %v; want %v", err, test.want)
+			}
+		})
+	}
+}
+
+func TestReceiptSocketStopsWhenTheExtractorCannotStart(t *testing.T) {
+	t.Parallel()
+
+	template, stopped := serveReceipts(t, filepath.Join(t.TempDir(), "missing"))
+
+	_, err := template.ReadPDF(t.Context(), []byte("synthetic"))
+	if !errors.Is(err, posting.ErrReceiptUnreadable) {
+		t.Fatalf("first ReadPDF() error = %v", err)
+	}
+
+	err = <-stopped
+	if !errors.Is(err, posting.ErrReceiptWorker) {
+		t.Fatalf("server ended with %v; want an unavailable worker", err)
+	}
+
+	_, err = template.ReadPDF(t.Context(), []byte("synthetic"))
+	if !errors.Is(err, posting.ErrReceiptWorker) {
+		t.Fatalf("next ReadPDF() error = %v; want an unavailable worker", err)
+	}
+}
+
+func serveReceipts(t *testing.T, extractor string) (*posting.ReceiptTemplate, <-chan error) {
+	t.Helper()
+
+	folder, err := os.MkdirTemp("", "pdf") //nolint:usetesting // Socket paths have to be short.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+
+	path := filepath.Join(folder, "s")
+	stopped := make(chan error, 1)
+
+	go func() { stopped <- posting.ServeReceiptPDFSocket(t.Context(), path, extractor) }()
+
+	for !posting.CheckReceiptPDFSocket(t.Context(), path) {
+		time.Sleep(time.Millisecond)
+	}
+
+	template := receiptTemplate(t)
+	template.UsePDFSocket(path)
+
+	return template, stopped
 }

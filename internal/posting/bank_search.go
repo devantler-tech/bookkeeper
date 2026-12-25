@@ -108,7 +108,7 @@ func (service NuminaLedger) readCandidate(
 		return fmt.Errorf("read Numina bank transaction: %w", err)
 	}
 
-	if current.Entry.State == bookedState && current.Policy.ExpenseVAT != "" {
+	if current.Policy.ExpenseVAT != "" {
 		current.VAT, err = service.VAT(ctx, current.Policy.ExpenseVAT)
 		if err != nil {
 			return fmt.Errorf("read Numina VAT treatment: %w", err)

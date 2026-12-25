@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -24,6 +25,17 @@ const (
 	maxPDFGlyphs    = 12000
 	maxPDFOperators = 25000
 	fieldMatchLimit = 2
+)
+
+var (
+	// ErrReceiptUnreadable means no text could be taken from the PDF.
+	ErrReceiptUnreadable = errors.New("receipt PDF cannot be read")
+
+	// ErrReceiptLayout means the text of the PDF is not in the approved receipt layout.
+	ErrReceiptLayout = errors.New("PDF is not in the approved receipt layout")
+
+	// ErrReceiptWorker means the PDF worker itself is unavailable, so nothing is known about the PDF.
+	ErrReceiptWorker = errors.New("receipt PDF worker is unavailable")
 )
 
 var (
@@ -52,7 +64,7 @@ type ReceiptTemplate struct {
 	reference, date   *regexp.Regexp
 	amount, currency  *regexp.Regexp
 	dateLayout        string
-	pdfText           func(context.Context, []byte) (string, bool)
+	pdfText           func(context.Context, []byte) (string, error)
 }
 
 // NewReceiptTemplate validates the field expressions before any mail is read.
@@ -92,7 +104,7 @@ func NewReceiptTemplate(fields ReceiptFields) (*ReceiptTemplate, error) {
 
 // UsePDFWorker configures a Bookkeeper executable to parse vouchers in a separate process.
 func (t *ReceiptTemplate) UsePDFWorker(executable string) {
-	t.pdfText = func(ctx context.Context, data []byte) (string, bool) {
+	t.pdfText = func(ctx context.Context, data []byte) (string, error) {
 		return readPDFInWorker(ctx, executable, data)
 	}
 }
@@ -111,34 +123,40 @@ func compileField(pattern string, groups int) *regexp.Regexp {
 }
 
 // ReadPDF extracts the exact voucher facts and the SHA-256 of the bytes that will be uploaded.
-// Incomplete, unreadable and unrecognized PDFs stay in the receipt folder for review.
-func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, bool) {
+// Unreadable and unrecognized PDFs stay in the receipt folder for review.
+func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, error) {
 	var unrecognized Voucher
 
 	if len(data) == 0 || len(data) > maxReceiptBytes {
-		return unrecognized, false
+		return unrecognized, ErrReceiptUnreadable
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, receiptTimeout)
+	limited, cancel := context.WithTimeout(ctx, receiptTimeout)
 	defer cancel()
 
-	receipt, ok := t.pdfText(ctx, data)
-	if !ok {
-		return unrecognized, false
+	receipt, err := t.pdfText(limited, data)
+
+	if ctx.Err() != nil {
+		// The run itself is ending, which says nothing about this PDF.
+		return unrecognized, fmt.Errorf("read receipt PDF: %w", ctx.Err())
+	}
+
+	if err != nil {
+		return unrecognized, err
 	}
 
 	voucher, matched := t.ReadText(receipt)
 	if !matched {
-		return unrecognized, false
+		return unrecognized, ErrReceiptLayout
 	}
 
 	digest := sha256.Sum256(data)
 	voucher.SHA256 = hex.EncodeToString(digest[:])
 
-	return voucher, true
+	return voucher, nil
 }
 
-func extractReceiptText(ctx context.Context, data []byte) (string, bool) {
+func extractReceiptText(ctx context.Context, data []byte) (string, error) {
 	var options pdf.Options
 
 	options.Strict = true
@@ -150,12 +168,19 @@ func extractReceiptText(ctx context.Context, data []byte) (string, bool) {
 	doc, err := pdf.ExtractWithOptions(ctx, bytes.NewReader(data), int64(len(data)), options)
 	if err != nil || len(doc.Warnings) != 0 || doc.PageCount > maxReceiptPages ||
 		doc.PageCount != len(doc.Pages) {
-		return "", false
+		return "", ErrReceiptUnreadable
 	}
 
-	text := doc.Text()
+	return boundedReceiptText(doc.Text())
+}
 
-	return text, len(text) <= maxReceiptText
+// boundedReceiptText refuses the empty text of a scanned page and text above the size limit.
+func boundedReceiptText(text string) (string, error) {
+	if strings.TrimSpace(text) == "" || len(text) > maxReceiptText {
+		return "", ErrReceiptUnreadable
+	}
+
+	return text, nil
 }
 
 // ReadText recognizes purchase facts in text from the voucher using exactly one of each field.

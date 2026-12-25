@@ -17,7 +17,8 @@ const (
 	dayLayout         = "2006-01-02"
 	localCurrency     = "DKK"
 	minReferenceBytes = 6
-	maxCardDelay      = 4 * 24 * time.Hour
+	dayLength         = 24 * time.Hour
+	maxCardDelay      = 4 * dayLength
 	minorUnitsPerDKK  = 100
 	halfDenominator   = 2
 	draftPaymentLines = 2
@@ -95,7 +96,7 @@ func NextAction(candidate Candidate) Action {
 	}
 
 	action := attachmentAction(candidate.Entry, candidate.Attachment)
-	if action == Book && !approvedCoding(candidate.Entry, candidate.Bank, candidate.Policy) {
+	if action == Book && !approvedCoding(candidate) {
 		return Hold
 	}
 
@@ -111,7 +112,7 @@ func ReadyToPost(candidate Candidate) bool {
 	action := NextAction(candidate)
 
 	return action == Book ||
-		(action == Attach && approvedCoding(candidate.Entry, candidate.Bank, candidate.Policy))
+		(action == Attach && approvedCoding(candidate))
 }
 
 func attachmentAction(entry numina.JournalEntry, attachment numina.Attachment) Action {
@@ -196,6 +197,30 @@ func nearInvoiceDate(transactionDate, invoiceDate string, paymentDelay time.Dura
 		bankDay.Sub(invoiceDay) <= paymentDelay
 }
 
+// CouldHideBankLine reports whether an unread receipt could belong to the same card payment as
+// a known voucher. Its amount and issue date are unknown, so the day its mail arrived stands in
+// for the date, with one more day for time zones.
+func CouldHideBankLine(
+	received time.Time,
+	unread SupplierPolicy,
+	voucher Voucher,
+	known SupplierPolicy,
+) bool {
+	if (!unread.AllowCardMatch && !known.AllowCardMatch) ||
+		unread.BankAccountID != known.BankAccountID || unread.Counterparty != known.Counterparty {
+		return false
+	}
+
+	issued, err := time.Parse(dayLayout, voucher.Date)
+	if err != nil {
+		return true
+	}
+
+	apart := received.UTC().Truncate(dayLength).Sub(issued).Abs()
+
+	return apart <= max(unread.paymentDelay(), known.paymentDelay())+dayLength
+}
+
 // CouldShareBankLine detects overlapping card receipt windows before selecting any candidate.
 // A foreign-currency amount only becomes comparable after Numina confirms the draft's rate.
 func CouldShareBankLine(
@@ -251,20 +276,18 @@ func openBankDraft(entry numina.JournalEntry, link numina.JournalLink, bankDate 
 		entry.InvoiceID == ""
 }
 
-func approvedCoding(
-	entry numina.JournalEntry,
-	bank numina.BankTransaction,
-	policy SupplierPolicy,
-) bool {
+func approvedCoding(candidate Candidate) bool {
+	entry, policy := candidate.Entry, candidate.Policy
 	if entry.ContactID == "" || entry.ContactID != policy.ContactID ||
 		len(entry.Lines) != draftPaymentLines {
 		return false
 	}
 
-	expense, _ := paymentLines(entry, bank.LedgerAccountNumber)
+	expense, _ := paymentLines(entry, candidate.Bank.LedgerAccountNumber)
 
 	return expense.AccountID != "" && expense.AccountNumber > 0 &&
-		expense.AccountID == policy.ExpenseAccount && vatMatches(expense, policy.ExpenseVAT)
+		expense.AccountID == policy.ExpenseAccount && vatMatches(expense, policy.ExpenseVAT) &&
+		supportedVAT(candidate)
 }
 
 func paymentLines(

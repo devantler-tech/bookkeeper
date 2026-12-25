@@ -1,9 +1,11 @@
 package vouchers_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -256,6 +258,79 @@ func TestReconcileHoldsCardReceiptsWhenAnOlderConflictCrossesTheCutoff(t *testin
 	}
 }
 
+func TestReconcileHoldsCardReceiptsNearAnUnreadReceipt(t *testing.T) {
+	t.Parallel()
+
+	const day = 24 * time.Hour
+
+	truncated := receiptPDF("")
+	truncated = truncated[:len(truncated)/2]
+	otherLayout := bytes.ReplaceAll(receiptPDF(""), []byte("Reference:"), []byte("Quotation:"))
+
+	for _, test := range []struct {
+		name      string
+		document  []byte
+		cardMatch bool
+		sameMail  bool
+		apart     time.Duration
+		unread    int
+		posted    int
+	}{
+		{"unreadable receipt", truncated, true, false, 5 * day, 1, 0},
+		{"another layout", otherLayout, true, false, -5 * day, 1, 0},
+		{"outside the payment window", truncated, true, false, 6 * day, 1, 1},
+		{"payment reference required", truncated, false, false, 0, 1, 1},
+		{"invoice sent with its receipt", otherLayout, true, true, 0, 0, 1},
+		{"unreadable file sent with a receipt", truncated, true, true, 0, 1, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			box, options := postingMailFixture()
+			options.Since = time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+
+			box.addDocument("unread", test.document)
+			box.messages[1].ReceivedAt = box.messages[1].ReceivedAt.Add(test.apart)
+
+			if test.sameMail {
+				box.messages[0].Attachments = append(
+					box.messages[0].Attachments, box.messages[1].Attachments...)
+				box.messages = box.messages[:1]
+				box.signed = test.document
+			}
+
+			source := testPostingSource(t)
+			source.Policy.AllowCardMatch = test.cardMatch
+			ledger := &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+
+			got, err := vouchers.Reconcile(t.Context(), box, newInbox(), ledger, options,
+				[]vouchers.PostingSource{source}, true)
+			if err != nil || got.Unread != test.unread || got.Ambiguous != 1-test.posted {
+				t.Fatalf("reconcile near an unread receipt = %+v, %v", got, err)
+			}
+
+			checkReconcileCounts(t, got.Posted, ledger, test.posted, test.posted)
+		})
+	}
+}
+
+func TestReconcileFailsWhenThePDFWorkerIsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	source := testPostingSource(t)
+	source.Template.UsePDFSocket(filepath.Join(t.TempDir(), "missing.sock"))
+
+	inbox := newInbox()
+
+	_, err := vouchers.Reconcile(t.Context(), box, inbox, new(postingLedger), options,
+		[]vouchers.PostingSource{source}, true)
+	if !errors.Is(err, posting.ErrReceiptWorker) || len(inbox.uploads) != 0 {
+		t.Fatalf("Reconcile() error = %v, uploads %d; want an unavailable worker",
+			err, len(inbox.uploads))
+	}
+}
+
 func TestReconcileKeepsMailReceivedBeforeTheCutoffOutOfNumina(t *testing.T) {
 	t.Parallel()
 
@@ -379,12 +454,13 @@ type postingBox struct {
 
 	messages   []mail.SupplierMessage
 	unverified bool
+	signed     []byte // a second signed PDF in every message
 }
 
 func postingMailFixture() (*postingBox, vouchers.Options) {
 	const boxName = "Verified supplier vouchers"
 
-	box := &postingBox{fakeBox: newBox(), messages: nil, unverified: false}
+	box := &postingBox{fakeBox: newBox(), messages: nil, unverified: false, signed: nil}
 	box.folders = append(
 		box.folders,
 		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
@@ -406,7 +482,9 @@ func (box *postingBox) VerifiedPDFs(
 		return nil, mail.ErrUnverifiedSupplier
 	}
 
-	return map[[sha256.Size]byte]bool{sha256.Sum256(box.blobs[message.ID]): true}, nil
+	return map[[sha256.Size]byte]bool{
+		sha256.Sum256(box.blobs[message.ID]): true, sha256.Sum256(box.signed): true,
+	}, nil
 }
 
 var errWrongFixtureFolder = errors.New("wrong test folder")
@@ -590,7 +668,7 @@ func testPostingCandidate(
 		Years: []numina.AccountingYear{
 			{Start: "2026-01-01", End: "2026-12-31", Closed: new(false)},
 		},
-		VAT: numina.VATCode{Code: "", Type: "", Rate: ""},
+		VAT: numina.VATCode{Code: "", Direction: "", Treatment: "", AmountBasis: "", Rate: ""},
 	}
 }
 

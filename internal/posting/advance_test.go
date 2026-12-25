@@ -141,7 +141,7 @@ func TestAdvanceConfirmsBookingWithZeroRateVATCode(t *testing.T) {
 
 	zeroRate := candidate()
 	zeroRate.Policy.ExpenseVAT = "Z0"
-	zeroRate.VAT = numina.VATCode{Code: "Z0", Type: "purchase_tax", Rate: "0"}
+	zeroRate.VAT = purchaseVAT("Z0", "standard", "gross", "0")
 	zeroRate.Entry.Lines[0].VATCode = new(zeroRate.Policy.ExpenseVAT)
 
 	checkSuccessfulBooking(t, zeroRate, nil)
@@ -201,7 +201,7 @@ func TestAdvanceConfirmsRoundedForeignBookedExpense(t *testing.T) {
 func reverseChargeCandidate() posting.Candidate {
 	foreign := foreignCandidate()
 	foreign.Policy.ExpenseVAT = "R25"
-	foreign.VAT = numina.VATCode{Code: "R25", Type: "reverse_charge_sales", Rate: "25"}
+	foreign.VAT = purchaseVAT("R25", "reverse_charge", "net", "25")
 	foreign.Entry.Lines[0].VATCode = new(foreign.Policy.ExpenseVAT)
 
 	return foreign
@@ -318,7 +318,7 @@ func TestAdvanceRequiresEvidenceOfBookedVAT(t *testing.T) {
 		}},
 		{"unsupported VAT treatment", func(c *posting.Candidate) {
 			addDomesticVATSplit(c)
-			c.VAT.Type = "sales_dk"
+			c.VAT.Treatment = "partial_deduction"
 		}},
 		{"duplicate bank credit in a balanced ledger", func(c *posting.Candidate) {
 			addDomesticVATSplit(c)
@@ -328,6 +328,42 @@ func TestAdvanceRequiresEvidenceOfBookedVAT(t *testing.T) {
 			})
 		}},
 	})
+}
+
+func TestAdvanceHoldsUnsupportedVATBeforeBooking(t *testing.T) {
+	t.Parallel()
+
+	for name, change := range map[string]func(*posting.Candidate){
+		"code missing or defined twice": func(c *posting.Candidate) { c.VAT = purchaseVAT("", "", "", "") },
+		"sales code":                    func(c *posting.Candidate) { c.VAT.Direction = "sale" },
+		"partial deduction":             func(c *posting.Candidate) { c.VAT.Treatment = "partial_deduction" },
+		"unknown treatment":             func(c *posting.Candidate) { c.VAT.Treatment = "" },
+		"standard VAT on a net amount":  func(c *posting.Candidate) { c.VAT.AmountBasis = "net" },
+		"standard VAT in a foreign currency": func(c *posting.Candidate) {
+			*c = reverseChargeCandidate()
+			c.VAT.Treatment, c.VAT.AmountBasis = "standard", "gross"
+		},
+		"rate missing": func(c *posting.Candidate) { c.VAT.Rate = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			current := candidate()
+			change(&current)
+
+			if posting.ReadyToPost(current) {
+				t.Fatal("a draft with unsupported VAT was reported as ready")
+			}
+
+			ledger := fakeLedger{
+				current: current, lookups: 0, links: 0, books: 0,
+				afterLink: nil, afterBook: nil, bookError: nil,
+			}
+
+			advanceAndCheck(t, &ledger, posting.Attached, 0)
+			advanceAndCheck(t, &ledger, posting.Deferred, 0)
+		})
+	}
 }
 
 func checkMismatchedBookingReadbacks(
