@@ -50,7 +50,7 @@ func matchesProfile(data []byte, expectedID string, scopes []string) bool {
 		} `json:"company"`
 		User     json.RawMessage `json:"user"`
 		Scopes   []string        `json:"scopes"`
-		AuthType string          `json:"auth_type"` //nolint:tagliatelle // Numina uses auth_type.
+		AuthType string          `json:"auth_type"`
 	}
 
 	err := json.Unmarshal(data, &profile)

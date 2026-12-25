@@ -11,10 +11,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/devantler-tech/bookkeeper/internal/jmaptest"
+	"github.com/devantler-tech/bookkeeper/internal/numina"
+)
+
+const (
+	testMailCapability = "urn:ietf:params:jmap:mail"
+	testReadOnly       = "isReadOnly"
+	testName           = "name"
+	testUploadScope    = "documents:write"
 )
 
 func mailServer(t *testing.T, moved *[]string) *httptest.Server {
@@ -28,8 +37,8 @@ func mailServer(t *testing.T, moved *[]string) *httptest.Server {
 			jmaptest.WriteJSON(writer, map[string]any{
 				"apiUrl":          srv.URL + "/jmap",
 				"downloadUrl":     srv.URL + "/dl/{accountId}/{blobId}/{name}",
-				"primaryAccounts": map[string]string{"urn:ietf:params:jmap:mail": "a"},
-				"accounts":        map[string]any{"a": map[string]any{"isReadOnly": false}},
+				"primaryAccounts": map[string]string{testMailCapability: "a"},
+				"accounts":        map[string]any{"a": map[string]any{testReadOnly: false}},
 			})
 		case req.URL.Path == "/jmap":
 			method, _ := jmaptest.Call(req)
@@ -55,7 +64,7 @@ func jmapResult(method string, moved *[]string) map[string]any {
 	switch method {
 	case "Mailbox/get":
 		result["list"] = []any{
-			map[string]any{"id": "in", "name": "Inbox", "role": "inbox"},
+			map[string]any{"id": "in", testName: "Inbox", "role": "inbox"},
 		}
 	case "Email/query":
 		result["ids"] = []string{"e1"}
@@ -68,7 +77,7 @@ func jmapResult(method string, moved *[]string) map[string]any {
 					map[string]any{
 						"blobId": "b",
 						"type":   "application/pdf",
-						"name":   "invoice.pdf",
+						testName: "invoice.pdf",
 						"size":   12,
 					},
 				},
@@ -123,6 +132,359 @@ func args(mailURL, numinaURL, password, token string, extra ...string) []string 
 		sinceArg,
 		"2026-01-01",
 	}, extra...)
+}
+
+func TestPostingFlagsRequireAnExplicitPolicyAndScopedToken(t *testing.T) {
+	t.Parallel()
+
+	const endpoint = "http://localhost"
+
+	for _, postingFlags := range [][]string{
+		{"--post-ready-vouchers"},
+		{"--posting-policy-file", "/policy.json"},
+		{"--numina-ledger-token-file", "/ledger-token"},
+		{"--receipt-pdf-sidecar"},
+	} {
+		var output bytes.Buffer
+
+		status := run(
+			t.Context(),
+			args(endpoint, endpoint, "", "", postingFlags...),
+			&output,
+			http.DefaultClient,
+		)
+		if status == 0 ||
+			!strings.Contains(output.String(), "posting policy and a separate ledger key") {
+			t.Fatalf("posting flags %v were not refused before reading credentials", postingFlags)
+		}
+	}
+}
+
+type postingIdentityCase struct {
+	name, configuredCompany, uploadCompany, ledgerCompany, refusal string
+	scopes                                                         []string
+	wantProfile, wantLedger                                        int32
+}
+
+func TestPostingChecksBothCompaniesBeforeReadingMailOrUploading(t *testing.T) {
+	t.Parallel()
+
+	const (
+		expected = "00000000-0000-4000-8000-000000000101"
+		other    = "00000000-0000-4000-8000-000000000102"
+	)
+
+	uploadOnly := []string{testUploadScope}
+	for _, test := range []postingIdentityCase{
+		{
+			name: "configured company differs", configuredCompany: other, uploadCompany: expected,
+			ledgerCompany: expected, refusal: "posting policy does not match",
+			scopes: uploadOnly, wantProfile: 0, wantLedger: 0,
+		},
+		{
+			name: "upload company differs", configuredCompany: expected, uploadCompany: other,
+			ledgerCompany: expected, refusal: "verify voucher upload company",
+			scopes: uploadOnly, wantProfile: 1, wantLedger: 0,
+		},
+		{
+			name: "upload key has ledger rights", configuredCompany: expected, uploadCompany: expected,
+			ledgerCompany: expected, refusal: "verify voucher upload company",
+			scopes: []string{testUploadScope, "journal:book"}, wantProfile: 1, wantLedger: 0,
+		},
+		{
+			name: "ledger company differs", configuredCompany: expected, uploadCompany: expected,
+			ledgerCompany: other, refusal: "company or base currency",
+			scopes: uploadOnly, wantProfile: 1, wantLedger: 1,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			assertPostingIdentityRefusal(t, expected, test)
+		})
+	}
+}
+
+func assertPostingIdentityRefusal(t *testing.T, expected string, test postingIdentityCase) {
+	t.Helper()
+
+	const (
+		uploader = "fixture-upload"
+		ledger   = "fixture-ledger"
+	)
+
+	var profiles, ledgers, unexpected atomic.Int32
+
+	service := postingIdentityServer(t, test.uploadCompany, test.ledgerCompany, test.scopes,
+		uploader, ledger, &profiles, &ledgers, &unexpected)
+
+	var output bytes.Buffer
+
+	flags := args(
+		service.URL, service.URL, secret(t, "fixture-mail"), secret(t, uploader),
+		"--numina-company-id", test.configuredCompany,
+		"--posting-policy-file", secret(t, testPostingPolicy(expected)),
+		"--numina-ledger-token-file", secret(t, ledger),
+		"--post-ready-vouchers",
+	)
+
+	status := run(t.Context(), flags, &output, service.Client())
+
+	if status == 0 ||
+		profiles.Load() != test.wantProfile ||
+		ledgers.Load() != test.wantLedger ||
+		unexpected.Load() != 0 ||
+		!strings.Contains(output.String(), test.refusal) {
+		t.Fatalf("exit %d, profiles %d, ledger checks %d, unexpected %d: %s",
+			status, profiles.Load(), ledgers.Load(), unexpected.Load(), output.String())
+	}
+}
+
+func postingIdentityServer(
+	t *testing.T,
+	uploadCompany, ledgerCompany string,
+	scopes []string,
+	uploader, ledger string,
+	profiles, ledgers, unexpected *atomic.Int32,
+) *httptest.Server {
+	t.Helper()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(
+		"GET "+testNuminaProfilePath,
+		func(response http.ResponseWriter, request *http.Request) {
+			if request.Header.Get("Authorization") != "Bearer "+uploader {
+				unexpected.Add(1)
+			}
+
+			profiles.Add(1)
+			writeUploadProfile(response, uploadCompany, scopes)
+		},
+	)
+	mux.HandleFunc("GET /v1/company", func(response http.ResponseWriter, request *http.Request) {
+		if request.Header.Get("Authorization") != "Bearer "+ledger {
+			unexpected.Add(1)
+		}
+
+		ledgers.Add(1)
+		jmaptest.WriteJSON(response, map[string]string{"id": ledgerCompany, "base_currency": "DKK"})
+	})
+	mux.HandleFunc("/", func(response http.ResponseWriter, _ *http.Request) {
+		unexpected.Add(1)
+		response.WriteHeader(http.StatusBadRequest)
+	})
+
+	service := httptest.NewServer(mux)
+	t.Cleanup(service.Close)
+
+	return service
+}
+
+func writeUploadProfile(response http.ResponseWriter, company string, scopes []string) {
+	jmaptest.WriteJSON(response, map[string]any{
+		"auth_type": "api_key",
+		"user":      nil,
+		"company":   map[string]string{"id": company},
+		"scopes":    scopes,
+	})
+}
+
+func testPostingPolicy(company string) string {
+	return `{"companyId":"` + company + `","sourceAccountId":"shared-owner",
+"trustedFolder":"Fixture","startsOn":"2026-03-01",
+"suppliers":[{"sender":"billing@supplier.example","counterparty":"Fixture","contactId":"a","expenseAccount":"b",
+"bankAccountId":"c","vatCode":"","maxAmountMinor":10000,"receipt":{"issuer":"From","recipient":"To",
+"reference":"Ref (.+)","issuedDate":"Date (.+)","grossAmount":"Gross (.+)","currency":"Currency (.+)",
+"dateLayout":"2006-01-02"}}]}`
+}
+
+func TestPostingUsesTheExplicitSinceDay(t *testing.T) {
+	t.Parallel()
+
+	const (
+		company  = "00000000-0000-4000-8000-000000000101"
+		uploader = "fixture-upload"
+	)
+
+	var scans, unplanned atomic.Int32
+
+	service := testPostingServer(t, company, true, false, &scans, &unplanned)
+	since := time.Now().UTC().Truncate(utcDay).AddDate(0, 0, -1)
+
+	var opts options
+
+	opts.numinaURL, opts.limit, opts.since = service.URL, 20, since
+	opts.posting.policyPath = secret(t, testPostingPolicy(company))
+	opts.posting.tokenPath = secret(t, "fixture-ledger")
+
+	var creds credentials
+
+	creds.numinaToken = uploader
+	inbox := numina.New(service.URL, uploader, service.Client())
+
+	posting, err := preparePosting(t.Context(), opts, creds, service.Client(), inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := posting.options.ScanSince
+	if !posting.options.Since.Equal(since) || !start.Before(since) || start.IsZero() {
+		t.Fatalf(
+			"posting eligibility starts at %s, scan starts at %s, want --since %s with older evidence included",
+			posting.options.Since,
+			start,
+			since,
+		)
+	}
+}
+
+func TestPostingOnlyScansTheReadOnlySharedReceiptFolder(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name         string
+		readOnly     bool
+		secondFolder bool
+		wantScans    int32
+	}{
+		{name: "scans shared receipts", readOnly: true, secondFolder: false, wantScans: 1},
+		{name: "refuses writable owner share", readOnly: false, secondFolder: false, wantScans: 0},
+		{name: "refuses expanded mailbox share", readOnly: true, secondFolder: true, wantScans: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			const company = "00000000-0000-4000-8000-000000000101"
+
+			var scans, unplanned atomic.Int32
+
+			srv := testPostingServer(
+				t,
+				company,
+				test.readOnly,
+				test.secondFolder,
+				&scans,
+				&unplanned,
+			)
+
+			var out bytes.Buffer
+
+			status := run(
+				t.Context(),
+				args(srv.URL, srv.URL, secret(t, "fixture-mail"), secret(t, "fixture-upload"),
+					"--posting-policy-file", secret(t, testPostingPolicy(company)),
+					"--numina-ledger-token-file", secret(t, "fixture-ledger")),
+				&out,
+				srv.Client(),
+			)
+			if (status == 0) != (test.wantScans > 0) || scans.Load() != test.wantScans ||
+				unplanned.Load() != 0 {
+				t.Fatalf(
+					"exit %d, scans %d, unplanned requests %d: %s",
+					status,
+					scans.Load(),
+					unplanned.Load(),
+					out.String(),
+				)
+			}
+		})
+	}
+}
+
+func testPostingServer(
+	t *testing.T,
+	company string,
+	readOnly, secondFolder bool,
+	scans, unplanned *atomic.Int32,
+) *httptest.Server {
+	t.Helper()
+
+	var srv *httptest.Server
+
+	folders := []any{map[string]any{"id": "receipt", testName: "Fixture"}}
+	if secondFolder {
+		folders = append(folders, map[string]any{"id": "unrelated", testName: "Private"})
+	}
+
+	srv = httptest.NewServer(
+		http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			switch req.Method + " " + req.URL.Path {
+			case "GET " + testNuminaProfilePath:
+				writeUploadProfile(writer, company, []string{testUploadScope})
+			case "GET /v1/company":
+				jmaptest.WriteJSON(
+					writer,
+					map[string]string{"id": company, "base_currency": "DKK"},
+				)
+			case "GET /jmap/session":
+				jmaptest.WriteJSON(writer, map[string]any{
+					"apiUrl":          srv.URL + "/jmap",
+					"downloadUrl":     srv.URL + "/dl/{accountId}/{blobId}/{name}",
+					"primaryAccounts": map[string]string{testMailCapability: "agent"},
+					"accounts": map[string]any{
+						"agent": map[string]any{"isPersonal": true, testReadOnly: false},
+						"shared-owner": map[string]any{
+							"isPersonal": false,
+							testReadOnly: readOnly,
+							"accountCapabilities": map[string]any{
+								testMailCapability: map[string]any{},
+							},
+						},
+					},
+				})
+			case "POST /jmap":
+				testSharedMailbox(writer, req, folders, scans, unplanned)
+			default:
+				unplanned.Add(1)
+				writer.WriteHeader(http.StatusBadRequest)
+			}
+		}),
+	)
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+func testSharedMailbox(
+	writer http.ResponseWriter,
+	req *http.Request,
+	folders []any,
+	scans, unplanned *atomic.Int32,
+) {
+	method, call := jmaptest.Call(req)
+	if call["accountId"] != "shared-owner" {
+		unplanned.Add(1)
+	}
+
+	result := map[string]any{"accountId": call["accountId"]}
+
+	switch method {
+	case "Mailbox/get":
+		result["list"] = folders
+	case "Email/query":
+		if !queriesReceiptFolder(call) {
+			unplanned.Add(1)
+		}
+
+		scans.Add(1)
+
+		result["total"], result["ids"] = 0, []string{}
+	default:
+		unplanned.Add(1)
+	}
+
+	jmaptest.WriteJSON(writer, map[string]any{"methodResponses": []any{[]any{method, result, "c"}}})
+}
+
+func queriesReceiptFolder(call map[string]any) bool {
+	filter, _ := call["filter"].(map[string]any)
+	conditions, _ := filter["conditions"].([]any)
+
+	return call["calculateTotal"] == true && slices.ContainsFunc(conditions, func(value any) bool {
+		condition, _ := value.(map[string]any)
+
+		return condition["inMailbox"] == "receipt"
+	})
 }
 
 // withoutSince drops --since and its day from a command line.

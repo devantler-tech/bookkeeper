@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	numinaCompanyArg = "--numina-company-id"
-	numinaURLArg     = "--numina-url"
-	sinceArg         = "--since"
+	numinaCompanyArg      = "--numina-company-id"
+	numinaURLArg          = "--numina-url"
+	sinceArg              = "--since"
+	testNuminaProfilePath = "/v1/me"
 
 	fixtureCompanyID = "7e112312-e4e0-49f6-a6f1-ecb6afc0c001"
 	fixtureUploadKey = "fixture-upload-key"
@@ -46,7 +47,7 @@ func TestCollectVouchersAcceptsTheConfiguredNuminaCompany(t *testing.T) {
 			}
 
 			switch {
-			case req.Method == http.MethodGet && req.URL.Path == "/v1/me":
+			case req.Method == http.MethodGet && req.URL.Path == testNuminaProfilePath:
 				_, _ = io.WriteString(writer, fixtureProfile)
 			case req.Method == http.MethodPost && req.URL.Path == "/v1/attachments":
 				uploaded.Store(true)
@@ -113,7 +114,7 @@ func assertCompanyRefusal(t *testing.T, status int, profile string) {
 
 	numinaSrv := httptest.NewServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
-			if req.Method != http.MethodGet || req.URL.Path != "/v1/me" ||
+			if req.Method != http.MethodGet || req.URL.Path != testNuminaProfilePath ||
 				req.Header.Get("Authorization") != "Bearer "+fixtureUploadKey {
 				t.Error("an unverified run can only check the upload key's profile")
 			}

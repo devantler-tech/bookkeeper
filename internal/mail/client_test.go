@@ -106,6 +106,12 @@ func (f *fakeServer) jmap(writer http.ResponseWriter, req *http.Request) {
 		}
 	case "Email/query":
 		result["ids"] = []string{"e1", "e2"}
+		if args["calculateTotal"] == true {
+			result["total"] = 2
+			if args["limit"] == float64(1) {
+				result["ids"] = []string{"e1"}
+			}
+		}
 	case "Email/get":
 		result["list"] = []any{
 			map[string]any{
@@ -258,6 +264,22 @@ func TestQueryNeverAsksForMoreThanOneEmailGetReads(t *testing.T) {
 			strings.Contains(fmt.Sprint(fake.lastArgs["filter"]), "after") {
 			t.Errorf("maxObjectsInGet %v: %v, want limit %v (%v)", limit, fake.lastArgs, wants, err)
 		}
+	}
+}
+
+func TestPostingQueryRejectsAnIncompleteWindow(t *testing.T) {
+	t.Parallel()
+
+	client := connected(t, newServer(t))
+
+	_, err := client.PostingCandidates(t.Context(), "in", time.Now(), 1)
+	if err == nil {
+		t.Fatal("posting candidates were taken from an incomplete query")
+	}
+
+	_, err = client.PostingCandidates(t.Context(), "in", time.Now(), 2)
+	if err == nil {
+		t.Fatal("posting candidates were accepted after a message disappeared before Email/get")
 	}
 }
 

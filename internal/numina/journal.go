@@ -71,7 +71,6 @@ func (c *Client) VerifyJournalCompany(ctx context.Context, expectedID string) er
 // FindEntry returns the entry with the reference, and false when Numina has none. A booked entry
 // someone deleted is still found, with the state "canceled". A deleted draft is gone.
 func (c *Client) FindEntry(ctx context.Context, reference string) (HeldEntry, bool, error) {
-	//nolint:tagliatelle // The field names are Numina's.
 	var page struct {
 		Entries []struct {
 			ID         string           `json:"id"`
@@ -83,7 +82,7 @@ func (c *Client) FindEntry(ctx context.Context, reference string) (HeldEntry, bo
 
 	err := c.read(ctx, "/v1/journal-entries", url.Values{
 		"external_reference": {reference},
-		"limit":              {"1"},
+		limitParam:           {"1"},
 	}, &page)
 	if err != nil {
 		return HeldEntry{}, false, err
@@ -107,7 +106,6 @@ func (c *Client) FindEntry(ctx context.Context, reference string) (HeldEntry, bo
 
 // CreateDraft creates a draft and returns its ID. Numina refuses a reference it already has.
 func (c *Client) CreateDraft(ctx context.Context, entry Entry) (string, error) {
-	//nolint:tagliatelle // The field names are Numina's.
 	type line struct {
 		Account int         `json:"account_number"`
 		Amount  json.Number `json:"amount"`
@@ -119,7 +117,6 @@ func (c *Client) CreateDraft(ctx context.Context, entry Entry) (string, error) {
 		lines = append(lines, line{part.Account, json.Number(kroner(part.Amount)), part.VATCode})
 	}
 
-	//nolint:tagliatelle // The field names are Numina's.
 	body, err := json.Marshal(struct {
 		Date       string `json:"date"`
 		Text       string `json:"text"`
@@ -196,7 +193,6 @@ func (c *Client) StripeDeposits(
 	amount int64,
 	from, until time.Time,
 ) ([]BankLine, error) {
-	//nolint:tagliatelle // The field names are Numina's.
 	var page struct {
 		Lines []struct {
 			ID       string `json:"id"`
@@ -250,7 +246,6 @@ func (c *Client) ContactByVAT(ctx context.Context, vatNumber string) (string, er
 	found := ""
 
 	for page := range maxContactPages {
-		//nolint:tagliatelle // The field names are Numina's.
 		var answer struct {
 			Contacts []struct {
 				ID        string `json:"id"`
@@ -261,8 +256,8 @@ func (c *Client) ContactByVAT(ctx context.Context, vatNumber string) (string, er
 		}
 
 		err := c.read(ctx, "/v1/contacts", url.Values{
-			"limit":  {strconv.Itoa(contactsPage)},
-			"offset": {strconv.Itoa(page * contactsPage)},
+			limitParam: {strconv.Itoa(contactsPage)},
+			"offset":   {strconv.Itoa(page * contactsPage)},
 		}, &answer)
 		if err != nil {
 			return "", err

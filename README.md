@@ -3,8 +3,9 @@
 `bookkeeper` sends supplier invoices from your mailbox to [Numina](https://numina.app), a registered
 Danish bookkeeping system, so the books get their vouchers without anyone forwarding mail. It reads
 the mailbox your suppliers already send to and uses no AI: every decision is a fixed rule. Numina's
-own AI then matches each voucher to its bank line. It can also draft the entries for payments you
-take through Stripe, see [Book Stripe payments](#book-stripe-payments).
+own AI then matches each voucher to its bank line. An optional posting pass can instead match
+vouchers to existing Numina transactions under supplier rules you approve. It can also draft the
+entries for payments you take through Stripe, see [Book Stripe payments](#book-stripe-payments).
 
 ## Install with Helm
 
@@ -45,16 +46,16 @@ For help automating another workflow between systems, see
 
 ## Inputs
 
-| Value                  | Meaning                                                                                                                                                    | Default                           |
-|------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------|
-| `mail.url`             | Base URL of a [JMAP](https://jmap.io) server, HTTPS only                                                                                                   | required                          |
-| `mail.user`            | The mailbox your suppliers send invoices to                                                                                                                | required                          |
-| `mail.folder`          | Folder to read; empty means the inbox                                                                                                                      | `""`                              |
-| `existingSecret.name`  | Secret holding the keys `mail-password` and `numina-api-key`                                                                                               | required                          |
-| `schedule`, `timeZone` | When it runs                                                                                                                                               | `15 6 * * *`, `Europe/Copenhagen` |
-| `since`                | Only mail received on or after midnight UTC on this day (`YYYY-MM-DD`) is read, not midnight in `timeZone`; set it to the first day of the books in Numina | required                          |
-| `limit`                | The most mails one run reads, 1–500                                                                                                                        | `100`                             |
-| `image.digest`         | Pin the exact image                                                                                                                                        | `""`                              |
+| Value                  | Meaning                                                                                                    | Default                           |
+|------------------------|------------------------------------------------------------------------------------------------------------|-----------------------------------|
+| `mail.url`             | Base URL of a [JMAP](https://jmap.io) server, HTTPS only                                                   | required                          |
+| `mail.user`            | The mailbox your suppliers send invoices to                                                                | required                          |
+| `mail.folder`          | Folder to read; empty means the inbox                                                                      | `""`                              |
+| `existingSecret.name`  | Secret holding the keys `mail-password` and `numina-api-key`                                               | required                          |
+| `schedule`, `timeZone` | When it runs                                                                                               | `15 6 * * *`, `Europe/Copenhagen` |
+| `since`                | Earliest eligible mail receipt date in UTC (`YYYY-MM-DD`). Set it to the first day of the books in Numina. | required                          |
+| `limit`                | The most mails one run reads, 1–500                                                                        | `100`                             |
+| `image.digest`         | Pin the exact image                                                                                        | `""`                              |
 
 Without Kubernetes:
 
@@ -128,3 +129,101 @@ use it, or every sale is booked twice.
 - A Numina API key with upload rights (`documents:write`). It cannot book, change or delete anything
   in the books.
 - Egress to the mail server and to `api.numina.app` on port 443.
+
+## Attach and post ready vouchers
+
+Start with an isolated Numina sandbox and a JMAP folder for supplier receipts. Share only this
+folder with the collector account, grant read access without write access, and use a JMAP
+credential limited to session authentication, mailbox and message reads, message queries and blob
+downloads. Set `sourceAccountId` to the owner's account ID as shown in the collector's JMAP session.
+Keep the folder and policy private.
+
+Set `posting.mode=preview` and `posting.existingSecretName` to an existing Secret with
+`posting-policy.json` and `numina-ledger-key`. Both modes upload recognized vouchers into Numina's
+voucher inbox for matching. Preview reports eligibility. Posting also links vouchers and books
+ready drafts. Both modes require that the owner's shared account be read-only and expose just the
+receipt folder. Use `posting.mode=disabled` for the regular upload-only collector. Keep the upload
+key limited to `documents:write`. Bookkeeper verifies its company through the key's identity
+endpoint. The separate ledger key reads the company, transactions, journal, attachments and
+accounting years. It reads the company's VAT codes, treatment and rates to verify the amounts
+Numina booked. Bookkeeper books only VAT it can verify: Danish purchases in DKK, reverse charge,
+EU acquisitions and zero-rate codes. A draft with any other or missing VAT treatment is not booked
+and stays available for review. Use draft-update and booking rights only for `posting.mode=post`.
+
+The policy identifies the Numina company, the verified mail folder, the first day eligible for
+posting, and the known supplier's accounting treatment. This synthetic example shows the shape.
+
+```json
+{
+  "companyId": "00000000-0000-4000-8000-000000000001",
+  "sourceAccountId": "shared-mail-owner-id",
+  "trustedFolder": "Verified supplier vouchers",
+  "startsOn": "2026-03-01",
+  "suppliers": [
+    {
+      "sender": "billing@supplier.example",
+      "counterparty": "Test supplier",
+      "contactId": "00000000-0000-4000-8000-000000000002",
+      "expenseAccount": "00000000-0000-4000-8000-000000000003",
+      "vatCode": "",
+      "bankAccountId": "00000000-0000-4000-8000-000000000004",
+      "maxAmountMinor": 10000,
+      "allowCardMatch": false,
+      "receipt": {
+        "issuer": "(?m)^Test Supplier$",
+        "recipient": "(?m)^Bill to: Test Company$",
+        "reference": "(?m)^Reference: ([A-Z0-9-]+)$",
+        "issuedDate": "(?m)^Issued: ([0-9-]+)$",
+        "grossAmount": "(?m)^Total paid: ([0-9.]+) [A-Z]{3}$",
+        "currency": "(?m)^Total paid: [0-9.]+ ([A-Z]{3})$",
+        "dateLayout": "2006-01-02"
+      }
+    }
+  ]
+}
+```
+
+The posting pass checks the exact PDF, supplier, purchase reference, bank line, existing draft,
+approved account and VAT code, and open accounting period. Before uploading, Bookkeeper verifies
+the original message with DKIM. The signature must align with the configured sender's domain and
+cover the sender, MIME headers and complete body. The PDF downloaded through JMAP must match the
+decoded Base64 PDF in that signed message. Mail that fails these checks stays in the receipt folder.
+Mail with oversized header metadata also stays in the receipt folder for review.
+A temporary signing-key lookup failure stops the run and leaves matching for the next run.
+
+Set `allowCardMatch` only for an approved card merchant whose bank line omits the receipt reference.
+The shorter date window and
+the complete mail and bank scans must still yield one match. Foreign payments require Numina's
+draft to carry the original amount, currency and rate that reconcile to the bank debit in DKK.
+
+Automatic posting requires both the receipt date and the email arrival time to
+be on or after `--since` and the posting policy's start. The posting pass also
+reads older mail within its bounded scan window to detect conflicting receipts.
+Receipt validation includes visible text printed by PDF form annotations.
+PDF extraction runs in a separate process with a four-second deadline. Linux caps the worker's
+writable data mappings at 80 MiB, including the Go runtime's reserved space. Receipts that
+exceed either limit stay in the receipt folder for review.
+The Helm chart runs that worker in a container with its own 96 MiB memory limit when
+posting is enabled in preview or apply mode. The collector sends only the PDF over a local
+Unix socket. The worker container mounts the socket directory, and the collector holds the
+mail and Numina credentials.
+
+Bookkeeper verifies the link in Numina. It can attach a receipt to an unambiguous draft while the
+supplier, account or VAT coding awaits review. Booking requires the approved coding and a fresh
+read of the attached draft. Bookkeeper verifies the booked voucher afterward and rechecks recent
+receipts for up to 35 days, giving drafts time to become ready. It also checks older overlapping
+receipts for conflicts. Ambiguous matches remain available for review. Conflicting documents,
+scanned PDFs and unsupported layouts remain in the receipt folder.
+
+A receipt that cannot be read, or whose signature cannot be verified, may belong to the same card
+payment as one that can. With
+`allowCardMatch`, Bookkeeper then holds the supplier's receipts from the days around it, and
+`mailsWithUnreadReceipts` in the summary counts such mails. Book the unread receipt by hand and move
+its mail out of the folder to release the others. An invoice sent in the same mail as a readable
+receipt does not hold anything. If the PDF worker is unavailable, the run fails.
+
+Automatic attachment and posting use the strong revision returned by the draft read. Verify in
+the Numina sandbox that both write endpoints reject a stale revision with HTTP 412 before
+enabling production posting. A changed draft is deferred until the next scan. When a draft
+lacks a strong revision, Bookkeeper holds it, processes the other vouchers, then reports the
+missing revision.
