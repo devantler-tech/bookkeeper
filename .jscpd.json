@@ -1,0 +1,23 @@
+{
+  "threshold": 0,
+  "reporters": ["html", "markdown"],
+  "ignore": [
+    "**/node_modules/**",
+    "**/.git/**",
+    "**/report/**",
+    "**/megalinter-reports/**",
+    "**/*cache*/**",
+    "**/deploy/**/*.yaml",
+    "**/deploy/**/*.yml",
+    "**/pnpm-lock.yaml",
+    "**/*.json",
+    "**/*.md",
+    "**/*.html",
+    "**/*.xml",
+    "**/*.jpg",
+    "**/*.png",
+    "**/*.svg",
+    "**/*.zip",
+    "**/*.bin"
+  ]
+}

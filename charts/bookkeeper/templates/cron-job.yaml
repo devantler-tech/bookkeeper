@@ -1,137 +1,93 @@
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: {{ include "bookkeeper.fullname" . }}
-  labels:
-    {{- include "bookkeeper.labels" . | nindent 4 }}
-spec:
-  schedule: {{ .Values.schedule | quote }}
-  {{- with .Values.timeZone }}
-  timeZone: {{ . | quote }}
+{{- define "bookkeeper.collectVouchersPod" -}}
+{{- if ne .Values.posting.mode "disabled" }}
+initContainers:
+  - name: receipt-pdf
+    image: {{ include "bookkeeper.image" . | quote }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    restartPolicy: Always
+    args: ["_serve-receipt-pdf"]
+    startupProbe:
+      exec:
+        command: ["/ko-app/bookkeeper", "_check-receipt-pdf"]
+      periodSeconds: 2
+      failureThreshold: 10
+    securityContext:
+      {{- toYaml .Values.securityContext | nindent 6 }}
+    resources:
+      requests: { cpu: 10m, memory: 16Mi }
+      limits: { cpu: 200m, memory: 96Mi }
+    volumeMounts:
+      - name: receipt-pdf
+        mountPath: /run/bookkeeper-pdf
+{{- end }}
+containers:
+  - name: bookkeeper
+    image: {{ include "bookkeeper.image" . | quote }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    args:
+      - collect-vouchers
+      - {{ printf "--mail-url=%s" .Values.mail.url | quote }}
+      - {{ printf "--mail-user=%s" .Values.mail.user | quote }}
+      - --mail-password-file=/run/secrets/bookkeeper/mail-password
+      - {{ printf "--numina-url=%s" .Values.numina.url | quote }}
+      - --numina-token-file=/run/secrets/bookkeeper/numina-api-key
+      {{- with .Values.numina.companyId }}
+      - {{ printf "--numina-company-id=%s" . | quote }}
+      {{- end }}
+      - {{ printf "--folder=%s" .Values.mail.folder | quote }}
+      - {{ printf "--limit=%d" (int .Values.limit) | quote }}
+      - {{ printf "--since=%s" .Values.since | quote }}
+      {{- if ne .Values.posting.mode "disabled" }}
+      - --receipt-pdf-sidecar
+      - --posting-policy-file=/run/secrets/bookkeeper-posting/policy.json
+      - --numina-ledger-token-file=/run/secrets/bookkeeper-posting/ledger-key
+      {{- if eq .Values.posting.mode "post" }}
+      - --post-ready-vouchers
+      {{- end }}
+      {{- end }}
+    securityContext:
+      {{- toYaml .Values.securityContext | nindent 6 }}
+    resources:
+      {{- toYaml .Values.resources | nindent 6 }}
+    volumeMounts:
+      - name: secrets
+        mountPath: /run/secrets/bookkeeper
+        readOnly: true
+      {{- if ne .Values.posting.mode "disabled" }}
+      - name: receipt-pdf
+        mountPath: /run/bookkeeper-pdf
+      - name: posting
+        mountPath: /run/secrets/bookkeeper-posting
+        readOnly: true
+      {{- end }}
+volumes:
+  - name: secrets
+    secret:
+      secretName: {{ required "existingSecret.name is required" .Values.existingSecret.name }}
+      defaultMode: 0400
+      items:
+        - key: {{ .Values.existingSecret.mailPasswordKey }}
+          path: mail-password
+        - key: {{ .Values.existingSecret.numinaApiKeyKey }}
+          path: numina-api-key
+  {{- if ne .Values.posting.mode "disabled" }}
+  - name: receipt-pdf
+    emptyDir: {}
+  - name: posting
+    secret:
+      secretName: {{ required "posting.existingSecretName is required for preview or posting" .Values.posting.existingSecretName }}
+      defaultMode: 0400
+      items:
+        - key: {{ .Values.posting.policyKey | quote }}
+          path: policy.json
+        - key: {{ .Values.posting.ledgerTokenKey | quote }}
+          path: ledger-key
   {{- end }}
-  suspend: {{ .Values.suspend }}
-  concurrencyPolicy: Forbid
-  startingDeadlineSeconds: 3600
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 3
-  jobTemplate:
-    spec:
-      backoffLimit: 0
-      activeDeadlineSeconds: 1800
-      template:
-        metadata:
-          labels:
-            {{- include "bookkeeper.labels" . | nindent 12 }}
-            {{- with .Values.podLabels }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          {{- with .Values.podAnnotations }}
-          annotations:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-        spec:
-          restartPolicy: Never
-          serviceAccountName: {{ include "bookkeeper.fullname" . }}
-          automountServiceAccountToken: false
-          {{- with .Values.imagePullSecrets }}
-          imagePullSecrets:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          securityContext:
-            {{- toYaml .Values.podSecurityContext | nindent 12 }}
-          {{- if ne .Values.posting.mode "disabled" }}
-          initContainers:
-            - name: receipt-pdf
-              image: {{ include "bookkeeper.image" . | quote }}
-              imagePullPolicy: {{ .Values.image.pullPolicy }}
-              restartPolicy: Always
-              args: ["_serve-receipt-pdf"]
-              startupProbe:
-                exec:
-                  command: ["/ko-app/bookkeeper", "_check-receipt-pdf"]
-                periodSeconds: 2
-                failureThreshold: 10
-              securityContext:
-                {{- toYaml .Values.securityContext | nindent 16 }}
-              resources:
-                requests: { cpu: 10m, memory: 16Mi }
-                limits: { cpu: 200m, memory: 96Mi }
-              volumeMounts:
-                - name: receipt-pdf
-                  mountPath: /run/bookkeeper-pdf
-          {{- end }}
-          containers:
-            - name: bookkeeper
-              image: {{ include "bookkeeper.image" . | quote }}
-              imagePullPolicy: {{ .Values.image.pullPolicy }}
-              args:
-                - collect-vouchers
-                - {{ printf "--mail-url=%s" .Values.mail.url | quote }}
-                - {{ printf "--mail-user=%s" .Values.mail.user | quote }}
-                - --mail-password-file=/run/secrets/bookkeeper/mail-password
-                - {{ printf "--numina-url=%s" .Values.numina.url | quote }}
-                - --numina-token-file=/run/secrets/bookkeeper/numina-api-key
-                {{- with .Values.numina.companyId }}
-                - {{ printf "--numina-company-id=%s" . | quote }}
-                {{- end }}
-                - {{ printf "--folder=%s" .Values.mail.folder | quote }}
-                - {{ printf "--limit=%d" (int .Values.limit) | quote }}
-                - {{ printf "--since=%s" .Values.since | quote }}
-                {{- if ne .Values.posting.mode "disabled" }}
-                - --receipt-pdf-sidecar
-                - --posting-policy-file=/run/secrets/bookkeeper-posting/policy.json
-                - --numina-ledger-token-file=/run/secrets/bookkeeper-posting/ledger-key
-                {{- if eq .Values.posting.mode "post" }}
-                - --post-ready-vouchers
-                {{- end }}
-                {{- end }}
-              securityContext:
-                {{- toYaml .Values.securityContext | nindent 16 }}
-              resources:
-                {{- toYaml .Values.resources | nindent 16 }}
-              volumeMounts:
-                - name: secrets
-                  mountPath: /run/secrets/bookkeeper
-                  readOnly: true
-                {{- if ne .Values.posting.mode "disabled" }}
-                - name: receipt-pdf
-                  mountPath: /run/bookkeeper-pdf
-                - name: posting
-                  mountPath: /run/secrets/bookkeeper-posting
-                  readOnly: true
-                {{- end }}
-          volumes:
-            - name: secrets
-              secret:
-                secretName: {{ required "existingSecret.name is required" .Values.existingSecret.name }}
-                defaultMode: 0400
-                items:
-                  - key: {{ .Values.existingSecret.mailPasswordKey }}
-                    path: mail-password
-                  - key: {{ .Values.existingSecret.numinaApiKeyKey }}
-                    path: numina-api-key
-            {{- if ne .Values.posting.mode "disabled" }}
-            - name: receipt-pdf
-              emptyDir: {}
-            - name: posting
-              secret:
-                secretName: {{ required "posting.existingSecretName is required for preview or posting" .Values.posting.existingSecretName }}
-                defaultMode: 0400
-                items:
-                  - key: {{ .Values.posting.policyKey | quote }}
-                    path: policy.json
-                  - key: {{ .Values.posting.ledgerTokenKey | quote }}
-                    path: ledger-key
-            {{- end }}
-          {{- with .Values.nodeSelector }}
-          nodeSelector:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          {{- with .Values.tolerations }}
-          tolerations:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          {{- with .Values.affinity }}
-          affinity:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+{{- end -}}
+{{- include "bookkeeper.cronJob" (dict
+  "root" .
+  "name" (include "bookkeeper.fullname" .)
+  "schedule" .Values.schedule
+  "suspend" .Values.suspend
+  "pod" (include "bookkeeper.collectVouchersPod" .)
+) }}
