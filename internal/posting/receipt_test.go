@@ -87,7 +87,8 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 	}
 
 	for _, line := range []string{
-		"Paid by credit card", "Non-refundable", "Payments cannot be refunded\nor exchanged.",
+		"Paid by credit card", "Non-refundable", "Paid with credit. Invoice 1001",
+		"Købt på kredit. Fakturanr. 1001", "Payments cannot be refunded\nor exchanged.",
 	} {
 		if _, matched := template.ReadText(receipt + line); !matched {
 			t.Errorf("a purchase with %q was refused", line)

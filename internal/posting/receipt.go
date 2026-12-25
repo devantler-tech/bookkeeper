@@ -47,7 +47,7 @@ var (
 
 	// Any wording about money that is given back, in English or Danish, holds a document for review.
 	refundPattern = regexp.MustCompile(
-		`(?i)\b(?:credit[ \pPd]*(?:note|memo|invoice)|kredit[ \pPd]*(?:nota|faktura)|krediter|` +
+		`(?i)\b(?:credit[ \p{Pd}]*(?:note|memo|invoice)|kredit[ \p{Pd}]*(?:nota|faktura)|krediter|` +
 			`refund(?:s|ed|ing|er\pL*)?(?:[^\pL]|$)|reimburs|tilbagebetal)`,
 	)
 )
