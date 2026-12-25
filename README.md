@@ -186,8 +186,11 @@ posting, and the known supplier's accounting treatment. This synthetic example s
 For a supplier that charges Danish VAT, add `vatAmount` to `receipt`, for example
 `"(?m)^VAT 25%: ([0-9.]+)$"`. Bookkeeper books Danish VAT only when the receipt prints that amount
 and it matches the approved rate. A layout can also read the VAT line of a reverse-charge or zero-rate
-supplier. A draft whose receipt then shows charged VAT stays available for review. A document
-with a credit note or refund heading, or a refunded amount, is not read as a purchase.
+supplier. A draft whose receipt then shows charged VAT stays available for review.
+
+A document that mentions a refund or credit note is never read as a purchase. If a supplier prints
+refund terms on every receipt, name that exact text in `refundSmallPrint`, for example
+`"Payments cannot be refunded\\."`. Line breaks in the receipt count as spaces there.
 
 A run with a posting policy reads only the receipt folder. Install the chart a second time with
 `posting.mode=disabled` to keep collecting invoices from your other suppliers.

@@ -596,6 +596,7 @@ func testPostingSource(t *testing.T) vouchers.PostingSource {
 		Currency:    `(?m)^Total paid: [0-9.]+ ([A-Z]{3})$`,
 		DateLayout:  "2006-01-02",
 		VATAmount:   "",
+		SmallPrint:  "",
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -58,21 +58,26 @@ func TestReceiptTemplateRequiresUniquePurchaseFacts(t *testing.T) {
 	}
 }
 
-func TestReceiptTemplateRefusesMoneyBack(t *testing.T) {
+func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 	t.Parallel()
 
 	const receipt = "Synthetic Vendor\nBill to: Test Company 001\n" +
 		"Reference: SYNTHETIC-4812\nIssued: 2026-03-01\nTotal paid: 123.44 DKK\n"
 
-	template := receiptTemplate(t)
+	fields := receiptFields()
+	fields.SmallPrint = `Payments cannot be refunded or exchanged\.`
+
+	template, err := posting.NewReceiptTemplate(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, line := range []string{
-		"CREDIT NOTE", "Credit memo", "Kreditnota", "Kreditfaktura", "Refunded: 123.44 DKK",
-		"Refund receipt", "REFUND",
-		"Refund issued 2026-03-01", "Refund to Visa 4242", "Credit Notes", "Credit\u00a0note", "Kredit nota",
-		"Kreditnotaen", "Tilbagebetaling", "Refundering", "Document type: Credit note",
-		"Amount refunded: 50.00 DKK", "Your refund of 0.50 DKK.",
-		"Refunderet: 123,44 kr.", "Tilbagebetalt 123,44 kr.",
+		"Document: Credit note CN-1001", "Credit memo", "CREDIT\nNOTE 1001", "Credit\u00a0note",
+		"This is a credit note.", "Kredit nota", "Kreditnotaen", "Kreditfaktura", "REFUND.",
+		"Type: Refund for order 4812", "Refunded: 123.44 DKK", "Your payment has been refunded.",
+		"Vi har refunderet dit køb.", "Refundering", "Tilbagebetaling",
+		"Payments cannot be refunded or exchanged. Refunded: 123.44 DKK",
 	} {
 		if _, matched := template.ReadText(receipt + line); matched {
 			t.Errorf("a document with %q was read as a purchase", line)
@@ -80,13 +85,18 @@ func TestReceiptTemplateRefusesMoneyBack(t *testing.T) {
 	}
 
 	for _, line := range []string{
-		"See our refund policy", "Paid by credit card", "Non-refundable",
-		"Payments cannot be refunded.", "Amount refunded: 0.00 DKK", "Refunded: 0,00 kr.", "Refund policy",
-		"If you cancel within 14 days we issue a credit note.", "Beløbet bliver ikke refunderet.",
+		"Paid by credit card", "Non-refundable", "Payments cannot be refunded\nor exchanged.",
 	} {
 		if _, matched := template.ReadText(receipt + line); !matched {
 			t.Errorf("a purchase with %q was refused", line)
 		}
+	}
+
+	fields.SmallPrint = ".*"
+
+	_, err = posting.NewReceiptTemplate(fields)
+	if err == nil {
+		t.Error("small print that matches everything was accepted")
 	}
 }
 
@@ -244,6 +254,7 @@ func receiptFields() posting.ReceiptFields {
 		Currency:    `(?m)^Total paid: [0-9.,]+ ([A-Z]{3})$`,
 		DateLayout:  "2006-01-02",
 		VATAmount:   "",
+		SmallPrint:  "",
 	}
 }
 

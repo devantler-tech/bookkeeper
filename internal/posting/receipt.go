@@ -27,10 +27,6 @@ const (
 	fieldMatchLimit = 2
 )
 
-// refundWords recognize money that is given back, in English or Danish.
-const refundWords = `(?:credit[ -]?(?:note|memo|invoice)s?|kredit[ -]?(?:nota|faktura)\pL*|` +
-	`refund(?:s|ed)?|refunder(?:et|ing)\pL*|tilbagebetal\pL*)`
-
 var (
 	// ErrReceiptUnreadable means no text could be taken from the PDF.
 	ErrReceiptUnreadable = errors.New("receipt PDF cannot be read")
@@ -49,17 +45,17 @@ var (
 	groupedCommaDecimal = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){1,4},[0-9]{2}$`)
 	currencyPattern     = regexp.MustCompile(`^[A-Z]{3}$`)
 
-	refundPattern = regexp.MustCompile(`(?i)\b` + refundWords + `\b`)
-	refundHeading = regexp.MustCompile(
-		`(?i)^(?:` + refundWords + `(?:$|[^\pL].*)|.*\b` + refundWords + `)$`,
+	// Any wording about money that is given back, in English or Danish, holds a document for review.
+	refundPattern = regexp.MustCompile(
+		`(?i)\b(?:credit[ -]?(?:note|memo|invoice)s?|kredit[ -]?(?:nota|faktura)\pL*|` +
+			`refund(?:s|ed|ing)?|refunder\pL*|tilbagebetal\pL*)\b`,
 	)
-	refundPolicy  = regexp.MustCompile(`(?i)\b(?:policy|policies|terms|politik|vilkår)\b`)
-	nonZeroAmount = regexp.MustCompile(`[1-9][0-9.,]*[.,][0-9]{2}\b|\b0[.,](?:0[1-9]|[1-9][0-9])\b`)
 )
 
 // ReceiptFields describe the approved layout of a supplier's voucher. Issuer and Recipient match
 // identifying text. Reference, IssuedDate, GrossAmount and Currency each capture one value.
 // VATAmount is optional and captures the printed VAT. Danish VAT is only booked when it is read.
+// SmallPrint is optional and matches the refund terms that this supplier prints on every receipt.
 type ReceiptFields struct {
 	Issuer      string `json:"issuer"`
 	Recipient   string `json:"recipient"`
@@ -69,6 +65,7 @@ type ReceiptFields struct {
 	Currency    string `json:"currency"`
 	DateLayout  string `json:"dateLayout"`
 	VATAmount   string `json:"vatAmount,omitempty"`
+	SmallPrint  string `json:"refundSmallPrint,omitempty"`
 }
 
 // ReceiptTemplate extracts purchase facts from one approved supplier's voucher format.
@@ -77,6 +74,7 @@ type ReceiptTemplate struct {
 	reference, date   *regexp.Regexp
 	amount, currency  *regexp.Regexp
 	vat               *regexp.Regexp
+	smallPrint        *regexp.Regexp
 	dateLayout        string
 	pdfText           func(context.Context, []byte) (string, error)
 }
@@ -113,6 +111,13 @@ func NewReceiptTemplate(fields ReceiptFields) (*ReceiptTemplate, error) {
 	if fields.VATAmount != "" {
 		template.vat = compileField(fields.VATAmount, 1)
 		if template.vat == nil {
+			return nil, errReceiptTemplate
+		}
+	}
+
+	if fields.SmallPrint != "" {
+		template.smallPrint = compileField(fields.SmallPrint, 0)
+		if template.smallPrint == nil {
 			return nil, errReceiptTemplate
 		}
 	}
@@ -238,33 +243,20 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 
 // isPurchase checks the issuer and the recipient, and refuses documents that give money back.
 func (t *ReceiptTemplate) isPurchase(text string) bool {
-	return len(text) <= maxReceiptText && !givesMoneyBack(text) &&
+	return len(text) <= maxReceiptText && !t.mentionsRefund(text) &&
 		len(t.issuer.FindAllString(text, fieldMatchLimit)) == 1 &&
 		len(t.recipient.FindAllString(text, fieldMatchLimit)) == 1
 }
 
-// givesMoneyBack finds a heading or an amount about a credit note or refund. Small print that only
-// explains refunds in a sentence does not count.
-func givesMoneyBack(text string) bool {
-	for line := range strings.Lines(text) {
-		line = strings.Join(strings.Fields(line), " ")
-		if !refundPattern.MatchString(line) {
-			continue
-		}
-
-		if nonZeroAmount.MatchString(line) {
-			return true
-		}
-
-		sentence := strings.HasSuffix(line, ".") || refundPolicy.MatchString(line)
-		zeroRefund := strings.Contains(line, "0.00") || strings.Contains(line, "0,00")
-
-		if !sentence && !zeroRefund && refundHeading.MatchString(line) {
-			return true
-		}
+// mentionsRefund finds any refund wording outside the small print that the approved layout names. Line
+// breaks do not matter, since the text of a PDF wraps anywhere.
+func (t *ReceiptTemplate) mentionsRefund(text string) bool {
+	text = strings.Join(strings.Fields(text), " ")
+	if t.smallPrint != nil {
+		text = t.smallPrint.ReplaceAllString(text, " | ")
 	}
 
-	return false
+	return refundPattern.MatchString(text)
 }
 
 // readAmounts reads the total and the VAT in it. A layout without a VAT field gives zero VAT.
