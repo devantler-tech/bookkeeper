@@ -141,6 +141,7 @@ func TestAdvanceConfirmsBookingWithZeroRateVATCode(t *testing.T) {
 
 	zeroRate := candidate()
 	zeroRate.Policy.ExpenseVAT = "Z0"
+	zeroRate.Voucher.VATMinor = 0
 	zeroRate.VAT = purchaseVAT("Z0", "standard", "gross", "0")
 	zeroRate.Entry.Lines[0].VATCode = new(zeroRate.Policy.ExpenseVAT)
 
@@ -153,7 +154,7 @@ func TestAdvanceConfirmsDomesticVATThatRoundsToZero(t *testing.T) {
 	const tinyDebit, tinyCredit = "0.02", "-0.02"
 
 	tiny := candidate()
-	tiny.Voucher.AmountMinor = 2
+	tiny.Voucher.AmountMinor, tiny.Voucher.VATMinor = 2, 0
 	tiny.Entry.Lines[0].Amount, tiny.Entry.Lines[0].AmountDKK = tinyDebit, tinyDebit
 	tiny.Entry.Lines[1].Amount, tiny.Entry.Lines[1].AmountDKK = tinyCredit, tinyCredit
 	tiny.Bank.Amount = tinyCredit
@@ -211,11 +212,51 @@ func foreignCandidate() posting.Candidate {
 	foreign := untaxedCandidate()
 	foreign.Voucher.Currency = usd
 	foreign.Voucher.AmountMinor = 2000
+	foreign.Voucher.VATMinor, foreign.Voucher.VATStated = 0, false
 	foreign.Entry.Lines[0].Amount = "20.00"
 	foreign.Entry.Lines[0].Currency = usd
 	foreign.Entry.Lines[0].Rate = "6.1718"
 
 	return foreign
+}
+
+func TestForeignReverseChargeIsReadyWhenRoundingAgrees(t *testing.T) {
+	t.Parallel()
+
+	swedish := reverseChargeCandidate()
+	swedish.Policy.MaxAmountMinor = 100_000
+	swedish.Voucher.AmountMinor, swedish.Voucher.Currency = 10001, sek
+	swedish.Entry.Lines[0].Amount, swedish.Entry.Lines[0].Currency = "100.01", sek
+	swedish.Entry.Lines[0].Rate = "0.65"
+	swedish.Bank.Amount, swedish.Entry.Lines[1].Amount = "-65.01", "-65.01"
+	linkAttachment(&swedish)
+
+	if got := posting.NextAction(swedish); got != posting.Book {
+		t.Fatalf("NextAction() = %v, want %v", got, posting.Book)
+	}
+}
+
+func TestAdvanceConfirmsAnEarlierBookingAtAnUnusualRate(t *testing.T) {
+	t.Parallel()
+
+	const credit = "-200.00"
+
+	earlier := foreignCandidate()
+	linkAttachment(&earlier)
+	earlier.Policy.MaxAmountMinor = 100_000
+	earlier.Bank.Amount = credit
+	earlier.Entry.Lines[0].Rate, earlier.Entry.Lines[0].AmountDKK = "10", "200.00"
+	earlier.Entry.Lines[1].Amount, earlier.Entry.Lines[1].AmountDKK = credit, credit
+	earlier.Entry.State = booked
+	earlier.Bank.JournalEntries[0].State = booked
+	earlier.Attachment.BookedAccountingYear = "2026"
+
+	ledger := fakeLedger{
+		current: earlier, lookups: 0, links: 1, books: 0,
+		afterLink: nil, afterBook: nil, bookError: nil,
+	}
+
+	advanceAndCheck(t, &ledger, posting.AlreadyPosted, 0)
 }
 
 func addReverseChargeVATSplit(current *posting.Candidate) {
@@ -344,6 +385,23 @@ func TestAdvanceHoldsUnsupportedVATBeforeBooking(t *testing.T) {
 			c.VAT.Treatment, c.VAT.AmountBasis = "standard", "gross"
 		},
 		"rate missing": func(c *posting.Candidate) { c.VAT.Rate = "" },
+		"reverse charge that rounds two ways": func(c *posting.Candidate) {
+			*c = reverseChargeCandidate()
+			c.Voucher.AmountMinor = 1999
+			c.Bank.Amount, c.Entry.Lines[1].Amount = "-123.37", "-123.37"
+			c.Entry.Lines[0].Amount = "19.99"
+		},
+		"reverse charge whose DKK amounts round apart": func(c *posting.Candidate) {
+			*c = reverseChargeCandidate()
+			c.Voucher.AmountMinor = 400
+			c.Bank.Amount, c.Entry.Lines[1].Amount = "-24.70", "-24.70"
+			c.Entry.Lines[0].Amount, c.Entry.Lines[0].Rate = "4.00", "6.1744"
+		},
+		"foreign VAT charged under reverse charge": func(c *posting.Candidate) {
+			*c = reverseChargeCandidate()
+			c.Voucher.VATMinor, c.Voucher.VATStated = 400, true
+		},
+		"VAT charged under a zero rate": func(c *posting.Candidate) { c.VAT.Rate = "0" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

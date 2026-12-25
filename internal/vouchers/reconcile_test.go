@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -304,9 +305,50 @@ func TestReconcileHoldsCardReceiptsNearAnUnreadReceipt(t *testing.T) {
 	}
 }
 
-func checkUnreadReceipts(
-	t *testing.T, box *postingBox, options vouchers.Options, cardMatch bool, unread, posted int,
-) {
+func TestReconcileHoldsAReceiptWithItsRefund(t *testing.T) {
+	t.Parallel()
+
+	for _, cardMatch := range []bool{true, false} {
+		for _, sameMail := range []bool{true, false} {
+			t.Run(fmt.Sprintf("card %t, same mail %t", cardMatch, sameMail), func(t *testing.T) {
+				t.Parallel()
+
+				refund := receiptPDF(" Refunded")
+				box, options := postingMailFixture()
+				box.addDocument("refund", refund)
+
+				if sameMail {
+					box.messages[0].Attachments = append(
+						box.messages[0].Attachments, box.messages[1].Attachments...)
+					box.messages = box.messages[:1]
+					box.signed = refund
+				}
+
+				got, uploads, _ := reconcileOneSupplier(t, box, options, cardMatch)
+				if got.Ambiguous != 2 || got.Posted != 0 || uploads != 0 {
+					t.Fatalf("reconcile a receipt with its refund = %+v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestReconcileKeepsARefundOutOfNumina(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	box.messages = nil
+	box.addDocument("refund", receiptPDF(" Refunded"))
+
+	got, uploads, _ := reconcileOneSupplier(t, box, options, true)
+	if got.Ambiguous != 1 || uploads != 0 {
+		t.Fatalf("reconcile a refund = %+v with %d uploads", got, uploads)
+	}
+}
+
+func reconcileOneSupplier(
+	t *testing.T, box *postingBox, options vouchers.Options, cardMatch bool,
+) (vouchers.PostingSummary, int, *postingLedger) {
 	t.Helper()
 
 	rule := testPostingSource(t)
@@ -317,9 +359,22 @@ func checkUnreadReceipts(
 	got, err := vouchers.Reconcile(
 		t.Context(), box, inbox, books, options, []vouchers.PostingSource{rule}, true,
 	)
-	if err != nil || got.Unread != unread || got.Ambiguous != 1-posted ||
-		len(inbox.uploads) != posted {
-		t.Fatalf("reconcile near an unread receipt = %+v, %v", got, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return got, len(inbox.uploads), books
+}
+
+func checkUnreadReceipts(
+	t *testing.T, box *postingBox, options vouchers.Options, cardMatch bool, unread, posted int,
+) {
+	t.Helper()
+
+	got, uploads, books := reconcileOneSupplier(t, box, options, cardMatch)
+	if got.Unread != unread || got.Ambiguous != 1-posted ||
+		uploads != posted {
+		t.Fatalf("reconcile near an unread receipt = %+v", got)
 	}
 
 	checkReconcileCounts(t, got.Posted, books, posted, posted)
@@ -595,6 +650,8 @@ func testPostingSource(t *testing.T) vouchers.PostingSource {
 		GrossAmount: `(?m)^Total paid: ([0-9.]+) [A-Z]{3}$`,
 		Currency:    `(?m)^Total paid: [0-9.]+ ([A-Z]{3})$`,
 		DateLayout:  "2006-01-02",
+		VATAmount:   "",
+		SmallPrint:  "",
 	})
 	if err != nil {
 		t.Fatal(err)

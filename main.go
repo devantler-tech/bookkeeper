@@ -297,6 +297,8 @@ func collectVouchers(
 	}
 
 	if posting.account != "" {
+		log.Warn("only the receipt folder is read; collect other invoices with a separate schedule")
+
 		box := mail.NewShared(
 			opts.mailURL, opts.mailUser, creds.mailPassword, posting.account, httpClient,
 		)

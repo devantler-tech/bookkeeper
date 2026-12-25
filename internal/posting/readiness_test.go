@@ -20,6 +20,8 @@ const (
 	counterparty = "Synthetic Vendor"
 	dkk          = "DKK"
 	usd          = "USD"
+	eur          = "EUR"
+	sek          = "SEK"
 	grossDKK     = "123.44"
 	bankCredit   = "-123.44"
 	booked       = "booked"
@@ -61,7 +63,7 @@ func TestVoucherBankMatch(t *testing.T) {
 		},
 		{
 			"bank settled in other currency",
-			func(c *posting.Candidate) { c.Bank.Currency = "EUR" },
+			func(c *posting.Candidate) { c.Bank.Currency = eur },
 			posting.Hold,
 		},
 		{
@@ -122,6 +124,83 @@ func TestVoucherJournalMatch(t *testing.T) {
 			c.Entry.ContactID, c.Entry.Lines = "", nil
 		}, posting.Attach},
 	})
+}
+
+func TestBookingNeedsEveryApprovedFact(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(*posting.Candidate){
+		"payment above the supplier's limit": func(c *posting.Candidate) { c.Policy.MaxAmountMinor = 12343 },
+		"no supplier limit":                  func(c *posting.Candidate) { c.Policy.MaxAmountMinor = 0 },
+		"held receipt":                       func(c *posting.Candidate) { c.Voucher.Held = true },
+		"draft without a supplier":           func(c *posting.Candidate) { c.Entry.ContactID = "" },
+		"other bank account":                 func(c *posting.Candidate) { c.Policy.BankAccountID = supplierID },
+		"draft dated after the payment":      func(c *posting.Candidate) { c.Entry.Date = "2026-03-04" },
+		"receipt without its VAT":            func(c *posting.Candidate) { c.Voucher.VATStated = false },
+		"receipt with no VAT charged":        func(c *posting.Candidate) { c.Voucher.VATMinor = 0 },
+		"tiny receipt with no VAT charged": func(c *posting.Candidate) {
+			c.Voucher.AmountMinor, c.Voucher.VATMinor = 5, 0
+			c.Entry.Lines[0].Amount, c.Entry.Lines[1].Amount, c.Bank.Amount = "0.05", "-0.05", "-0.05"
+		},
+		"receipt with other VAT": func(c *posting.Candidate) { c.Voucher.VATMinor = 2471 },
+	}
+
+	tests := make([]readinessCase, 0, len(cases))
+	for name, change := range cases {
+		tests = append(tests, readinessCase{name, func(c *posting.Candidate) {
+			linkAttachment(c)
+			change(c)
+		}, posting.Hold})
+	}
+
+	checkReadiness(t, tests)
+	checkReadiness(t, []readinessCase{
+		{"payment at the supplier's limit", func(c *posting.Candidate) {
+			linkAttachment(c)
+			c.Policy.MaxAmountMinor = 12344
+		}, posting.Book},
+		{"VAT rounded per receipt line", func(c *posting.Candidate) {
+			linkAttachment(c)
+			c.Voucher.VATMinor = 2470
+		}, posting.Book},
+	})
+}
+
+func TestForeignPaymentsNeedAPlausibleRate(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		currency, rate, total string
+		want                  posting.Action
+	}{
+		{usd, "25", "-2500.00", posting.Hold},
+		{usd, "1", "-100.00", posting.Hold},
+		{usd, "6.80", "-680.00", posting.Attach},
+		{eur, "7.46", "-746.00", posting.Attach},
+		{eur, "6.80", "-680.00", posting.Hold},
+		{"GBP", "8.60", "-860.00", posting.Attach},
+		{"GBP", "12", "-1200.00", posting.Hold},
+		{sek, "0.68", "-68.00", posting.Attach},
+		{"NOK", "0.64", "-64.00", posting.Attach},
+		{"NOK", "6.40", "-640.00", posting.Hold},
+	} {
+		t.Run(test.currency+" at "+test.rate, func(t *testing.T) {
+			t.Parallel()
+
+			current := candidate()
+			useForeignCurrency(&current)
+
+			current.Policy.MaxAmountMinor = 1_000_000
+			current.Voucher.Currency, current.Entry.Lines[0].Currency = test.currency, test.currency
+			current.Entry.Lines[0].Rate = json.Number(test.rate)
+			current.Entry.Lines[1].Amount = json.Number(test.total)
+			current.Bank.Amount = json.Number(test.total)
+
+			if got := posting.NextAction(current); got != test.want {
+				t.Fatalf("NextAction() = %v, want %v", got, test.want)
+			}
+		})
+	}
 }
 
 func TestVoucherCardAndForeignCurrencyMatch(t *testing.T) {
@@ -240,6 +319,9 @@ func candidate() posting.Candidate {
 			AmountMinor:  12344,
 			Currency:     dkk,
 			Date:         "2026-03-01",
+			VATMinor:     2469,
+			VATStated:    true,
+			Held:         false,
 		},
 		Policy: posting.SupplierPolicy{
 			ContactID:      supplierID,

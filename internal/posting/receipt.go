@@ -44,10 +44,18 @@ var (
 	groupedDotDecimal   = regexp.MustCompile(`^[0-9]{1,3}(,[0-9]{3}){1,4}\.[0-9]{2}$`)
 	groupedCommaDecimal = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{3}){1,4},[0-9]{2}$`)
 	currencyPattern     = regexp.MustCompile(`^[A-Z]{3}$`)
+
+	// Any wording about money that is given back, in English or Danish, holds a document for review.
+	refundPattern = regexp.MustCompile(
+		`(?i)\b(?:credit[ \p{Pd}]*(?:note|memo|invoice)|kredit[ \p{Pd}]*(?:nota|faktura)|krediter|` +
+			`refund(?:s|ed|ing|er\pL*)?(?:[^\pL]|$)|reimburs|tilbagebetal)`,
+	)
 )
 
 // ReceiptFields describe the approved layout of a supplier's voucher. Issuer and Recipient match
 // identifying text. Reference, IssuedDate, GrossAmount and Currency each capture one value.
+// VATAmount is optional and captures the printed VAT. Danish VAT is only booked when it is read.
+// SmallPrint is optional and holds the exact refund terms that this supplier prints on every receipt.
 type ReceiptFields struct {
 	Issuer      string `json:"issuer"`
 	Recipient   string `json:"recipient"`
@@ -56,6 +64,8 @@ type ReceiptFields struct {
 	GrossAmount string `json:"grossAmount"`
 	Currency    string `json:"currency"`
 	DateLayout  string `json:"dateLayout"`
+	VATAmount   string `json:"vatAmount,omitempty"`
+	SmallPrint  string `json:"refundSmallPrint,omitempty"`
 }
 
 // ReceiptTemplate extracts purchase facts from one approved supplier's voucher format.
@@ -63,6 +73,8 @@ type ReceiptTemplate struct {
 	issuer, recipient *regexp.Regexp
 	reference, date   *regexp.Regexp
 	amount, currency  *regexp.Regexp
+	vat               *regexp.Regexp
+	smallPrint        string
 	dateLayout        string
 	pdfText           func(context.Context, []byte) (string, error)
 }
@@ -96,6 +108,14 @@ func NewReceiptTemplate(fields ReceiptFields) (*ReceiptTemplate, error) {
 		return nil, errReceiptTemplate
 	}
 
+	if fields.VATAmount != "" {
+		template.vat = compileField(fields.VATAmount, 1)
+		if template.vat == nil {
+			return nil, errReceiptTemplate
+		}
+	}
+
+	template.smallPrint = strings.Join(strings.Fields(fields.SmallPrint), " ")
 	template.dateLayout = fields.DateLayout
 	template.pdfText = extractReceiptText
 
@@ -183,12 +203,12 @@ func boundedReceiptText(text string) (string, error) {
 	return text, nil
 }
 
-// ReadText recognizes purchase facts in text from the voucher using exactly one of each field.
+// ReadText recognizes purchase facts in text from the voucher using exactly one of each field. A
+// document that mentions a refund, or whose VAT cannot be read, is recognized but held.
 func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 	var unrecognized Voucher
 
-	if len(text) > maxReceiptText || len(t.issuer.FindAllString(text, fieldMatchLimit)) != 1 ||
-		len(t.recipient.FindAllString(text, fieldMatchLimit)) != 1 {
+	if !t.namesBothParties(text) {
 		return unrecognized, false
 	}
 
@@ -199,8 +219,8 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 		return unrecognized, false
 	}
 
-	amount, ok := readGross(captureOnce(t.amount, text))
-	if !ok {
+	amount, readable := readAmount(captureOnce(t.amount, text))
+	if !readable || amount <= 0 {
 		return unrecognized, false
 	}
 
@@ -209,10 +229,46 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 		return unrecognized, false
 	}
 
+	vat, vatRead := t.readVAT(text, amount)
+
 	return Voucher{
 		AttachmentID: "", SHA256: "", PaymentRef: reference,
 		AmountMinor: amount, Currency: currency, Date: date.Format(dayLayout),
+		VATMinor: vat, VATStated: t.vat != nil && vatRead,
+		Held: !vatRead || t.mentionsRefund(text),
 	}, true
+}
+
+// namesBothParties checks the issuer and the recipient.
+func (t *ReceiptTemplate) namesBothParties(text string) bool {
+	return len(text) <= maxReceiptText &&
+		len(t.issuer.FindAllString(text, fieldMatchLimit)) == 1 &&
+		len(t.recipient.FindAllString(text, fieldMatchLimit)) == 1
+}
+
+// mentionsRefund finds any refund wording outside the small print that the approved layout names. Line
+// breaks do not matter, since the text of a PDF wraps anywhere.
+func (t *ReceiptTemplate) mentionsRefund(text string) bool {
+	text = strings.Join(strings.Fields(text), " ")
+	if t.smallPrint != "" {
+		text = strings.ReplaceAll(text, t.smallPrint, " | ")
+	}
+
+	return refundPattern.MatchString(text)
+}
+
+// readVAT reads the VAT in the total. A layout without a VAT field gives zero.
+func (t *ReceiptTemplate) readVAT(text string, total int64) (int64, bool) {
+	if t.vat == nil {
+		return 0, true
+	}
+
+	vat, readable := readAmount(captureOnce(t.vat, text))
+	if !readable || vat < 0 || vat >= total {
+		return 0, false
+	}
+
+	return vat, true
 }
 
 func captureOnce(pattern *regexp.Regexp, text string) string {
@@ -224,7 +280,7 @@ func captureOnce(pattern *regexp.Regexp, text string) string {
 	return strings.TrimSpace(found[0][1])
 }
 
-func readGross(value string) (int64, bool) {
+func readAmount(value string) (int64, bool) {
 	// Drop thousands separators only when the decimal marker and cents are explicit.
 	switch {
 	case groupedDotDecimal.MatchString(value):
@@ -237,7 +293,5 @@ func readGross(value string) (int64, bool) {
 		return 0, false
 	}
 
-	amount, ok := minorUnits(json.Number(strings.Replace(value, ",", ".", 1)))
-
-	return amount, ok && amount > 0
+	return minorUnits(json.Number(strings.Replace(value, ",", ".", 1)))
 }

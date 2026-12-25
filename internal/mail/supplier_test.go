@@ -20,6 +20,7 @@ import (
 const (
 	fixtureSender = "billing@invoices.supplier.example"
 	fixtureDomain = "supplier.example"
+	headerFrom    = "From"
 	fixturePDF    = "%PDF-1.7 fixture body"
 )
 
@@ -36,7 +37,7 @@ func TestSupplierPDFsRequireSignedSenderAndMIME(t *testing.T) {
 	public := base64.StdEncoding.EncodeToString(publicKey)
 	unsigned := fixtureMessage()
 	signed := signedFixture(t, unsigned, fixtureDomain, private, nil)
-	missingType := signedFixture(t, unsigned, fixtureDomain, private, []string{"From"})
+	missingType := signedFixture(t, unsigned, fixtureDomain, private, []string{headerFrom})
 	otherDomain := signedFixture(t, unsigned, "other.example", private, nil)
 
 	for _, test := range []struct {
@@ -85,6 +86,30 @@ func TestSupplierPDFsRequireSignedSenderAndMIME(t *testing.T) {
 	}
 }
 
+func TestSupplierPDFsLeaveUnusualHeaderNamesForReview(t *testing.T) {
+	t.Parallel()
+
+	private := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
+	signed := signedFixture(t, fixtureMessage(), fixtureDomain, private, nil)
+
+	for name, value := range map[string]string{
+		headerFrom: fixtureSender, "Content-Type": "multipart/mixed; boundary=fixture",
+	} {
+		raw := bytes.Replace(signed, []byte(name+": "), []byte(name+" : "), 1)
+		raw = append([]byte(name+": "+value+"\r\n"), raw...)
+		lookup := func(context.Context, string) ([]string, error) {
+			t.Errorf("a message with an unusual %s header reached signature checks", name)
+
+			return nil, nil
+		}
+
+		digests, err := mail.SupplierPDFsForTest(t.Context(), raw, fixtureSender, 1024, lookup)
+		if !errors.Is(err, mail.ErrUnverifiedSupplier) || len(digests) != 0 {
+			t.Errorf("unusual %s header: %d PDF hashes, error %v", name, len(digests), err)
+		}
+	}
+}
+
 func TestSupplierPDFsDoNotProceedWhenTheSigningKeyCannotBeChecked(t *testing.T) {
 	t.Parallel()
 
@@ -110,7 +135,7 @@ func TestSupplierPDFsLeaveExcessiveMailMetadataForReview(t *testing.T) {
 	raw := []byte(strings.Repeat("X-Fixture-Audit: archived\r\n", 128))
 	raw = append(raw, fixtureMessage()...)
 	signed := signedFixture(
-		t, raw, fixtureDomain, private, []string{"From", "MIME-Version", "Content-Type"},
+		t, raw, fixtureDomain, private, []string{headerFrom, "MIME-Version", "Content-Type"},
 	)
 	lookups := 0
 	lookup := func(context.Context, string) ([]string, error) {
