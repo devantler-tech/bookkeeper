@@ -37,11 +37,13 @@ jobs:
       config: ${{ steps.detect.outputs.config }}
       go-mod: ${{ steps.detect.outputs.go-mod }}
     steps:
-      - name: 🔒 Harden runner
+      - &audit-runner
+        name: 🔒 Harden runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - name: 📥 Checkout
+      - &checkout-without-credentials
+        name: 📥 Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -92,14 +94,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.languages.outputs.matrix) }}
     steps:
-      - name: 🔒 Harden runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - name: 📥 Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *audit-runner
+      - *checkout-without-credentials
       # Autobuild compiles each Go module it finds, with the toolchain go.mod asks for.
       - name: ⚙️ Set up Go
         if: matrix.language == 'go'
@@ -108,7 +104,7 @@ jobs:
           go-version-file: ${{ needs.languages.outputs.go-mod }}
           cache: false
       - name: 🔍 Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -116,8 +112,8 @@ jobs:
           queries: ${{ needs.languages.outputs.config == '' && 'security-extended' || '' }}
       - name: 🏗️ Autobuild
         if: matrix.build-mode == 'autobuild'
-        uses: github/codeql-action/autobuild@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       - name: 🔬 Analyze
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}

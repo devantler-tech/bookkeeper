@@ -1,6 +1,6 @@
-// Package numina uploads documents to a company's inbox in Numina (https://numina.app), a
-// registered Danish bookkeeping system. A Client has no path that books, changes or deletes
-// anything in the books.
+// Package numina sends documents and draft journal entries to a company's books in Numina
+// (https://numina.app), a registered Danish bookkeeping system. A Client has no path that books,
+// changes or deletes anything in the books.
 package numina
 
 import (
@@ -39,7 +39,7 @@ var (
 	errUnreadable  = errors.New("numina's answer could not be read")
 	errRefused     = errors.New("numina refused the upload")
 	errNoDocument  = errors.New("numina's answer named no document")
-	errBadRequest  = errors.New("the upload request could not be built")
+	errBadRequest  = errors.New("the Numina request could not be built")
 )
 
 // UploadResult names the document Numina holds for an uploaded file.
@@ -57,7 +57,18 @@ type Client struct {
 	sleep func(ctx context.Context, wait time.Duration) error
 }
 
-// answer is the part of one HTTP answer the upload needs.
+// request is one call to Numina.
+type request struct {
+	method, path, contentType string
+	body                      []byte
+}
+
+// get is a request that only reads.
+func get(path string) request {
+	return request{method: http.MethodGet, path: path, contentType: "", body: nil}
+}
+
+// answer is the part of one HTTP answer the client needs.
 type answer struct {
 	status     int
 	retryAfter string
@@ -81,38 +92,51 @@ func (c *Client) UploadToInbox(
 	fileName, contentType string,
 	data []byte,
 ) (UploadResult, error) {
-	body, formType, err := uploadForm(fileName, contentType, data)
+	body, formType, err := uploadForm(fileName, contentType, data, true)
 	if err != nil {
 		return UploadResult{}, err
 	}
 
+	got, err := c.send(ctx, request{
+		method:      http.MethodPost,
+		path:        "/v1/attachments",
+		contentType: formType,
+		body:        body,
+	})
+	if err != nil {
+		return UploadResult{}, err
+	}
+
+	return uploadResult(got)
+}
+
+// send sends a request, and sends it again when Numina asks the client to slow down.
+func (c *Client) send(ctx context.Context, call request) (answer, error) {
 	for attempt := 0; ; attempt++ {
-		got, err := c.post(ctx, body, formType)
+		got, err := c.once(ctx, call)
 		if err != nil {
-			return UploadResult{}, err
+			return answer{}, err
 		}
 
 		wait, retry := retryAfter(got.retryAfter, time.Now())
-		if got.status == http.StatusTooManyRequests && attempt < maxRateLimitRetries && retry {
-			err = c.sleep(ctx, wait)
-			if err != nil {
-				return UploadResult{}, err
-			}
-
-			continue
+		if got.status != http.StatusTooManyRequests || attempt >= maxRateLimitRetries || !retry {
+			return got, nil
 		}
 
-		return uploadResult(got)
+		err = c.sleep(ctx, wait)
+		if err != nil {
+			return answer{}, err
+		}
 	}
 }
 
-// post sends the upload form once and reads the answer.
-func (c *Client) post(ctx context.Context, body []byte, formType string) (answer, error) {
+// once sends a request once and reads the answer.
+func (c *Client) once(ctx context.Context, call request) (answer, error) {
 	req, err := http.NewRequestWithContext(
 		ctx,
-		http.MethodPost,
-		c.baseURL+"/v1/attachments",
-		bytes.NewReader(body),
+		call.method,
+		c.baseURL+call.path,
+		bytes.NewReader(call.body),
 	)
 	if err != nil {
 		// The error quotes the URL, so it never reaches the log.
@@ -121,17 +145,20 @@ func (c *Client) post(ctx context.Context, body []byte, formType string) (answer
 
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", formType)
+
+	if call.contentType != "" {
+		req.Header.Set("Content-Type", call.contentType)
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return answer{}, errUnreachable
 	}
 
-	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
 	_ = resp.Body.Close()
 
-	if readErr != nil {
+	if readErr != nil || len(data) > maxAnswerBytes {
 		return answer{}, errUnreadable
 	}
 
@@ -142,8 +169,8 @@ func (c *Client) post(ctx context.Context, body []byte, formType string) (answer
 	}, nil
 }
 
-// uploadForm builds the multipart body: the file, and run_ocr=true.
-func uploadForm(fileName, contentType string, data []byte) ([]byte, string, error) {
+// uploadForm builds the multipart body: the file, and whether Numina reads it (OCR).
+func uploadForm(fileName, contentType string, data []byte, ocr bool) ([]byte, string, error) {
 	var body bytes.Buffer
 
 	form := multipart.NewWriter(&body)
@@ -161,7 +188,7 @@ func uploadForm(fileName, contentType string, data []byte) ([]byte, string, erro
 		return nil, "", fmt.Errorf("%w: %w", errBadRequest, err)
 	}
 
-	err = form.WriteField("run_ocr", "true")
+	err = form.WriteField("run_ocr", strconv.FormatBool(ocr))
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %w", errBadRequest, err)
 	}

@@ -5,52 +5,45 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
 )
 
 var (
-	errProfileRequest  = errors.New("the Numina credential check could not be built")
 	errProfileRefused  = errors.New("numina refused the credential check")
 	errProfileMismatch = errors.New("the Numina company or upload permission did not match")
 )
 
 // VerifyUploadCompany uses the same API key as subsequent uploads to verify its company and scope.
 func (c *Client) VerifyUploadCompany(ctx context.Context, expectedID string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v1/me", nil)
+	return c.verifyCompany(ctx, expectedID, errProfileMismatch, "documents:write")
+}
+
+// verifyCompany checks the key's company and that it holds exactly these scopes, in sorted order.
+func (c *Client) verifyCompany(
+	ctx context.Context,
+	expectedID string,
+	mismatch error,
+	scopes ...string,
+) error {
+	got, err := c.send(ctx, get("/v1/me"))
 	if err != nil {
-		return errProfileRequest
+		return err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return errUnreachable
+	if got.status != http.StatusOK {
+		return fmt.Errorf("%w with HTTP status %d", errProfileRefused, got.status)
 	}
 
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w with HTTP status %d", errProfileRefused, resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
-	if err != nil || len(data) > maxAnswerBytes {
-		return errUnreadable
-	}
-
-	if !matchesUploadProfile(data, expectedID) {
-		return errProfileMismatch
+	if !matchesProfile(got.body, expectedID, scopes) {
+		return mismatch
 	}
 
 	return nil
 }
 
-func matchesUploadProfile(data []byte, expectedID string) bool {
+func matchesProfile(data []byte, expectedID string, scopes []string) bool {
 	var profile struct {
 		Company struct {
 			ID string `json:"id"`
@@ -64,5 +57,5 @@ func matchesUploadProfile(data []byte, expectedID string) bool {
 
 	return err == nil && expectedID != "" && strings.EqualFold(profile.Company.ID, expectedID) &&
 		profile.AuthType == "api_key" && string(profile.User) == "null" &&
-		slices.Equal(profile.Scopes, []string{"documents:write"})
+		slices.Equal(slices.Sorted(slices.Values(profile.Scopes)), scopes)
 }

@@ -13,10 +13,14 @@ import (
 )
 
 const (
-	fixtureCompanyID      = "7e112312-e4e0-49f6-a6f1-ecb6afc0c001"
-	fixtureUploadKey      = "fixture-upload-key"
+	numinaCompanyArg      = "--numina-company-id"
+	numinaURLArg          = "--numina-url"
+	sinceArg              = "--since"
 	testNuminaProfilePath = "/v1/me"
-	fixtureProfile        = `{"auth_type":"api_key","user":null,` +
+
+	fixtureCompanyID = "7e112312-e4e0-49f6-a6f1-ecb6afc0c001"
+	fixtureUploadKey = "fixture-upload-key"
+	fixtureProfile   = `{"auth_type":"api_key","user":null,` +
 		`"company":{"id":"` + fixtureCompanyID + `"},"scopes":["documents:write"]}`
 )
 
@@ -24,7 +28,7 @@ func TestCollectVouchersRejectsAnInvalidConfiguredCompanyID(t *testing.T) {
 	t.Parallel()
 
 	for _, invalidID := range []string{"", "not-a-company-uuid"} {
-		_, err := parseFlags([]string{"--numina-company-id", invalidID}, io.Discard)
+		_, err := parseFlags([]string{numinaCompanyArg, invalidID}, io.Discard)
 		if !errors.Is(err, errNuminaCompanyID) {
 			t.Fatal("an explicit company option must name a UUID")
 		}
@@ -63,7 +67,7 @@ func TestCollectVouchersAcceptsTheConfiguredNuminaCompany(t *testing.T) {
 
 	mailSrv := mailServer(t, &moved)
 	cmd := args(mailSrv.URL, server.URL, secret(t, "fixture-password"), secret(t, fixtureUploadKey),
-		"--numina-company-id", fixtureCompanyID)
+		numinaCompanyArg, fixtureCompanyID)
 
 	if code := run(context.Background(), cmd, &out, newHTTPClient()); code != 0 ||
 		!uploaded.Load() || len(moved) != 1 {
@@ -129,7 +133,7 @@ func assertCompanyRefusal(t *testing.T, status int, profile string) {
 		numinaSrv.URL,
 		secret(t, "fixture-password"),
 		secret(t, fixtureUploadKey),
-		"--numina-company-id",
+		numinaCompanyArg,
 		fixtureCompanyID,
 	)
 	if code := run(context.Background(), cmd, &out, newHTTPClient()); code != 1 ||

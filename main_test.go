@@ -125,11 +125,11 @@ func args(mailURL, numinaURL, password, token string, extra ...string) []string 
 		"bilag",
 		"--mail-password-file",
 		password,
-		"--numina-url",
+		numinaURLArg,
 		numinaURL,
 		"--numina-token-file",
 		token,
-		"--since",
+		sinceArg,
 		"2026-01-01",
 	}, extra...)
 }
@@ -489,7 +489,7 @@ func queriesReceiptFolder(call map[string]any) bool {
 
 // withoutSince drops --since and its day from a command line.
 func withoutSince(cmdline []string) []string {
-	at := slices.Index(cmdline, "--since")
+	at := slices.Index(cmdline, sinceArg)
 
 	return slices.Delete(cmdline, at, at+2)
 }
@@ -600,7 +600,7 @@ func TestSinceMustBeADay(t *testing.T) {
 		"01-02-2026":           errSince,
 		"2026-01-01T00:00:00Z": errSince,
 	} {
-		cmdline := args("https://m", "https://n", "p", "t", "--since", day)
+		cmdline := args("https://m", "https://n", "p", "t", sinceArg, day)
 
 		opts, err := parseFlags(cmdline[1:], io.Discard)
 		if err == nil {
@@ -708,5 +708,34 @@ func TestCheckURLAllowsHTTPOnlyToThisMachine(t *testing.T) {
 		if !errors.Is(got, want) {
 			t.Errorf("checkURL(%q) = %v, want %v", raw, got, want)
 		}
+	}
+}
+
+// Kubernetes mounts a Secret as links: key -> ..data/key, and ..data -> a dated folder.
+func TestReadSecretFollowsAKubernetesMountButNotALinkOutOfIt(t *testing.T) {
+	t.Parallel()
+
+	mount := t.TempDir()
+	outside := secret(t, "outside")
+
+	err := errors.Join(
+		os.Mkdir(filepath.Join(mount, "..2027_01_01"), 0o700),
+		os.WriteFile(filepath.Join(mount, "..2027_01_01", "key"), []byte("fixture\n"), 0o600),
+		os.Symlink("..2027_01_01", filepath.Join(mount, "..data")),
+		os.Symlink(filepath.Join("..data", "key"), filepath.Join(mount, "key")),
+		os.Symlink(outside, filepath.Join(mount, "escape")),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readSecret(filepath.Join(mount, "key"))
+	if err != nil || got != "fixture" {
+		t.Fatalf("a mounted Secret must be readable: %v", err)
+	}
+
+	_, err = readSecret(filepath.Join(mount, "escape"))
+	if !errors.Is(err, errSecretUnreadable) {
+		t.Fatalf("a link out of the folder must be refused: %v", err)
 	}
 }

@@ -2,7 +2,7 @@ name: 🔄 Template Sync
 
 on:
   schedule:
-    - cron: "0 6 * * 1" # weekly, Monday 06:00 UTC
+    - cron: "17 6 * * 1" # weekly, Monday 06:17 UTC
   workflow_dispatch:
 
 permissions: {}
@@ -27,7 +27,7 @@ jobs:
       contents: write
       pull-requests: write
       id-token: write
-    uses: devantler-tech/.github/.github/workflows/template-sync.yaml@73ec9ebbcc275826936cfca781e2768e4ecf5b96 # v26.13.2
+    uses: devantler-tech/.github/.github/workflows/template-sync.yaml@b9e8c0da7fe9b223b07fa1ec1a5d6263f5d9cc9e # v27.2.3
     with:
       source-repo-path: devantler-tech/application-template
       use-app-token: true

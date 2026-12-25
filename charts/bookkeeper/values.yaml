@@ -40,6 +40,29 @@ existingSecret:
   mailPasswordKey: mail-password
   numinaApiKeyKey: numina-api-key
 
+# Drafts the journal entries for payments taken through Stripe, as a second CronJob. It needs its own
+# Secret, because its Numina key has other permissions than the voucher collector's.
+stripe:
+  enabled: false
+  schedule: "45 6 * * *"
+  suspend: false
+  live: false # false reads test payments and needs a test key
+  since: "" # first day to book (YYYY-MM-DD, Danish time)
+  accounts: # account numbers from your chart of accounts in Numina
+    balance: 0 # the money Stripe holds until it pays out
+    fees: 0
+    sales: 0 # sales with Danish VAT
+    euSales: 0 # services sold to EU companies with reverse charge
+  salesTaxRate: "" # ID of the Stripe tax rate for 25% Danish VAT (txr_...)
+  vatCodes:
+    sales: U25
+    euSales: UEUY
+    serviceFees: "" # Stripe's own services, such as Billing; empty leaves those fees for review
+  existingSecret:
+    name: ""
+    stripeKeyKey: stripe-key
+    numinaApiKeyKey: numina-api-key
+
 resources:
   requests: { cpu: 10m, memory: 32Mi }
   limits: { cpu: 200m, memory: 128Mi }

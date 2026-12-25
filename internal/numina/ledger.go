@@ -24,6 +24,7 @@ const (
 	attachmentPath     = "/v1/attachments/"
 	journalPath        = "/v1/journal-entries/"
 	entityTag          = "ETag"
+	limitParam         = "limit"
 )
 
 var (
@@ -101,7 +102,7 @@ func (c *Ledger) BankTransactions(
 		"bank_account_id": {bankAccountID},
 		"from_date":       {start},
 		"to_date":         {end},
-		"limit":           {strconv.Itoa(bankPageLimit)},
+		limitParam:        {strconv.Itoa(bankPageLimit)},
 	}
 	found := make(map[string]bool)
 
