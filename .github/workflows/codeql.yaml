@@ -37,16 +37,9 @@ jobs:
       config: ${{ steps.detect.outputs.config }}
       go-mod: ${{ steps.detect.outputs.go-mod }}
     steps:
-      - &audit-runner
-        name: 🔒 Harden runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-      - &checkout-without-credentials
-        name: 📥 Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - &prepare-workspace
+        name: 📥 Prepare read-only workspace
+        uses: devantler-tech/.github/actions/prepare-read-only-workspace@b9e8c0da7fe9b223b07fa1ec1a5d6263f5d9cc9e # v27.2.3
       # Each language CodeQL can analyse is included when a tracked file of its kind
       # exists; GitHub Actions workflows are always analysed.
       - name: 🧭 Detect
@@ -94,8 +87,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.languages.outputs.matrix) }}
     steps:
-      - *audit-runner
-      - *checkout-without-credentials
+      - *prepare-workspace
       # Autobuild compiles each Go module it finds, with the toolchain go.mod asks for.
       - name: ⚙️ Set up Go
         if: matrix.language == 'go'
