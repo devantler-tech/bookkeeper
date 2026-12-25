@@ -131,3 +131,4 @@ scripts/scaffold.test.sh
 # --- Merged from the template by template sync. A "!<entry>" line keeps one entry out. ---
 scripts/scaffold-contract-helpers.sh
 .github/workflows/megalinter-on-main.yaml
+.jscpd.json
