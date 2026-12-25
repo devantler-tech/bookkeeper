@@ -190,7 +190,8 @@ supplier. A draft whose receipt then shows charged VAT stays available for revie
 
 A document that mentions a refund or credit note is never read as a purchase. If a supplier prints
 refund terms on every receipt, name that exact text in `refundSmallPrint`, for example
-`"Payments cannot be refunded\\."`. Line breaks in the receipt count as spaces there.
+`"Payments cannot be refunded."`. It is plain text, and line breaks count as spaces. With
+`allowCardMatch`, a held receipt also holds the supplier's other receipts from the days around it.
 
 A run with a posting policy reads only the receipt folder. Install the chart a second time with
 `posting.mode=disabled` to keep collecting invoices from your other suppliers.

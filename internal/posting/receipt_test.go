@@ -65,7 +65,7 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 		"Reference: SYNTHETIC-4812\nIssued: 2026-03-01\nTotal paid: 123.44 DKK\n"
 
 	fields := receiptFields()
-	fields.SmallPrint = `Payments cannot be refunded or exchanged\.`
+	fields.SmallPrint = "Payments cannot be refunded or exchanged."
 
 	template, err := posting.NewReceiptTemplate(fields)
 	if err != nil {
@@ -76,7 +76,9 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 		"Document: Credit note CN-1001", "Credit memo", "CREDIT\nNOTE 1001", "Credit\u00a0note",
 		"This is a credit note.", "Kredit nota", "Kreditnotaen", "Kreditfaktura", "REFUND.",
 		"Type: Refund for order 4812", "Refunded: 123.44 DKK", "Your payment has been refunded.",
-		"Vi har refunderet dit køb.", "Refundering", "Tilbagebetaling",
+		"Vi har refunderet dit køb.", "Refundering", "Refund2026-1", "CreditNote1001",
+		"Credit\u2011note", "Credit \u2013 note", "Kreditering af faktura 1001", "Reimbursement",
+		"Tilbagebetaling",
 		"Payments cannot be refunded or exchanged. Refunded: 123.44 DKK",
 	} {
 		if _, matched := template.ReadText(receipt + line); matched {
@@ -90,13 +92,6 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 		if _, matched := template.ReadText(receipt + line); !matched {
 			t.Errorf("a purchase with %q was refused", line)
 		}
-	}
-
-	fields.SmallPrint = ".*"
-
-	_, err = posting.NewReceiptTemplate(fields)
-	if err == nil {
-		t.Error("small print that matches everything was accepted")
 	}
 }
 

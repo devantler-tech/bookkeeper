@@ -47,15 +47,15 @@ var (
 
 	// Any wording about money that is given back, in English or Danish, holds a document for review.
 	refundPattern = regexp.MustCompile(
-		`(?i)\b(?:credit[ -]?(?:note|memo|invoice)s?|kredit[ -]?(?:nota|faktura)\pL*|` +
-			`refund(?:s|ed|ing)?|refunder\pL*|tilbagebetal\pL*)\b`,
+		`(?i)\b(?:credit[ \pPd]*(?:note|memo|invoice)|kredit[ \pPd]*(?:nota|faktura)|krediter|` +
+			`refund(?:s|ed|ing|er\pL*)?(?:[^\pL]|$)|reimburs|tilbagebetal)`,
 	)
 )
 
 // ReceiptFields describe the approved layout of a supplier's voucher. Issuer and Recipient match
 // identifying text. Reference, IssuedDate, GrossAmount and Currency each capture one value.
 // VATAmount is optional and captures the printed VAT. Danish VAT is only booked when it is read.
-// SmallPrint is optional and matches the refund terms that this supplier prints on every receipt.
+// SmallPrint is optional and holds the exact refund terms that this supplier prints on every receipt.
 type ReceiptFields struct {
 	Issuer      string `json:"issuer"`
 	Recipient   string `json:"recipient"`
@@ -74,7 +74,7 @@ type ReceiptTemplate struct {
 	reference, date   *regexp.Regexp
 	amount, currency  *regexp.Regexp
 	vat               *regexp.Regexp
-	smallPrint        *regexp.Regexp
+	smallPrint        string
 	dateLayout        string
 	pdfText           func(context.Context, []byte) (string, error)
 }
@@ -115,13 +115,7 @@ func NewReceiptTemplate(fields ReceiptFields) (*ReceiptTemplate, error) {
 		}
 	}
 
-	if fields.SmallPrint != "" {
-		template.smallPrint = compileField(fields.SmallPrint, 0)
-		if template.smallPrint == nil {
-			return nil, errReceiptTemplate
-		}
-	}
-
+	template.smallPrint = strings.Join(strings.Fields(fields.SmallPrint), " ")
 	template.dateLayout = fields.DateLayout
 	template.pdfText = extractReceiptText
 
@@ -252,8 +246,8 @@ func (t *ReceiptTemplate) isPurchase(text string) bool {
 // breaks do not matter, since the text of a PDF wraps anywhere.
 func (t *ReceiptTemplate) mentionsRefund(text string) bool {
 	text = strings.Join(strings.Fields(text), " ")
-	if t.smallPrint != nil {
-		text = t.smallPrint.ReplaceAllString(text, " | ")
+	if t.smallPrint != "" {
+		text = strings.ReplaceAll(text, t.smallPrint, " | ")
 	}
 
 	return refundPattern.MatchString(text)
