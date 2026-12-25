@@ -299,17 +299,44 @@ func TestReconcileHoldsCardReceiptsNearAnUnreadReceipt(t *testing.T) {
 				box.signed = test.document
 			}
 
-			source := testPostingSource(t)
-			source.Policy.AllowCardMatch = test.cardMatch
-			ledger := &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+			checkUnreadReceipts(t, box, options, test.cardMatch, test.unread, test.posted)
+		})
+	}
+}
 
-			got, err := vouchers.Reconcile(t.Context(), box, newInbox(), ledger, options,
-				[]vouchers.PostingSource{source}, true)
-			if err != nil || got.Unread != test.unread || got.Ambiguous != 1-test.posted {
-				t.Fatalf("reconcile near an unread receipt = %+v, %v", got, err)
-			}
+func checkUnreadReceipts(
+	t *testing.T, box *postingBox, options vouchers.Options, cardMatch bool, unread, posted int,
+) {
+	t.Helper()
 
-			checkReconcileCounts(t, got.Posted, ledger, test.posted, test.posted)
+	rule := testPostingSource(t)
+	rule.Policy.AllowCardMatch = cardMatch
+	inbox, books := newInbox(), new(postingLedger)
+	books.bankAvailable = true
+
+	got, err := vouchers.Reconcile(
+		t.Context(), box, inbox, books, options, []vouchers.PostingSource{rule}, true,
+	)
+	if err != nil || got.Unread != unread || got.Ambiguous != 1-posted ||
+		len(inbox.uploads) != posted {
+		t.Fatalf("reconcile near an unread receipt = %+v, %v", got, err)
+	}
+
+	checkReconcileCounts(t, got.Posted, books, posted, posted)
+}
+
+func TestReconcileHoldsCardReceiptsNearAnUnverifiedReceipt(t *testing.T) {
+	t.Parallel()
+
+	for name, result := range map[string]error{"failed signature": mail.ErrUnverifiedSupplier, "no signed PDF": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			box, options := postingMailFixture()
+			box.addDocument("unsigned", receiptPDFForReference("TEST-REF-99", ""))
+			box.unsigned = map[string]error{"unsigned": result}
+
+			checkUnreadReceipts(t, box, options, true, 1, 0)
 		})
 	}
 }
@@ -454,13 +481,16 @@ type postingBox struct {
 
 	messages   []mail.SupplierMessage
 	unverified bool
-	signed     []byte // a second signed PDF in every message
+	signed     []byte           // a second signed PDF in every message
+	unsigned   map[string]error // messages without a verified PDF
 }
 
 func postingMailFixture() (*postingBox, vouchers.Options) {
 	const boxName = "Verified supplier vouchers"
 
-	box := &postingBox{fakeBox: newBox(), messages: nil, unverified: false, signed: nil}
+	box := &postingBox{
+		fakeBox: newBox(), messages: nil, unverified: false, signed: nil, unsigned: nil,
+	}
 	box.folders = append(
 		box.folders,
 		mail.Mailbox{ID: supplierFolderID, Name: boxName, ParentID: nil, Role: nil},
@@ -480,6 +510,11 @@ func (box *postingBox) VerifiedPDFs(
 ) (map[[sha256.Size]byte]bool, error) {
 	if box.unverified {
 		return nil, mail.ErrUnverifiedSupplier
+	}
+
+	result, found := box.unsigned[message.ID]
+	if found {
+		return nil, result
 	}
 
 	return map[[sha256.Size]byte]bool{

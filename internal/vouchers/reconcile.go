@@ -74,7 +74,7 @@ type purchase struct {
 	conflicting bool
 }
 
-// unreadReceipt is a signed PDF whose purchase facts are unknown.
+// unreadReceipt is a mail with a PDF whose purchase facts are unknown.
 type unreadReceipt struct {
 	received time.Time
 	policy   posting.SupplierPolicy
@@ -205,16 +205,8 @@ func (scan *purchaseScan) readMessages(
 		}
 
 		digests, err := box.VerifiedPDFs(ctx, message, profile.Sender, MaxBytes)
-		if errors.Is(err, mail.ErrUnverifiedSupplier) {
-			continue
-		}
-
-		if err != nil {
+		if err != nil && !errors.Is(err, mail.ErrUnverifiedSupplier) {
 			return fmt.Errorf("verify supplier message: %w", err)
-		}
-
-		if len(digests) == 0 {
-			continue
 		}
 
 		err = scan.examineAttachments(ctx, box, message, digests, profile)
@@ -236,16 +228,12 @@ func (scan *purchaseScan) examineAttachments(
 	var found receiptsFound
 
 	for _, part := range message.Attachments {
-		data, err := signedPDF(ctx, box, part, digests)
-		if err != nil {
-			return err
-		}
-
-		if data == nil {
+		contentType, accepted := voucherType(part)
+		if !accepted || contentType != typePDF {
 			continue
 		}
 
-		evidence, err := profile.Template.ReadPDF(ctx, data)
+		evidence, err := readReceipt(ctx, box, part, digests, profile.Template)
 
 		switch {
 		case err == nil:
@@ -257,7 +245,7 @@ func (scan *purchaseScan) examineAttachments(
 		case errors.Is(err, posting.ErrReceiptLayout):
 			found.otherLayout = true
 		default:
-			return fmt.Errorf("read supplier receipt: %w", err)
+			return err
 		}
 	}
 
@@ -271,7 +259,7 @@ func (scan *purchaseScan) examineAttachments(
 	return nil
 }
 
-// receiptsFound describes the signed PDFs of one mail.
+// receiptsFound describes the PDFs of one mail.
 type receiptsFound struct {
 	recognized, unreadable, otherLayout bool
 }
@@ -283,28 +271,36 @@ func (found receiptsFound) missedPurchase() bool {
 	return found.unreadable || (found.otherLayout && !found.recognized)
 }
 
-// signedPDF returns nothing for an attachment that is not a PDF from the signed message.
-func signedPDF(
+// readReceipt reads a PDF only when its exact bytes belong to the signed message. An unsigned PDF
+// is never matched, but it may still be a real receipt, so it counts as unread.
+func readReceipt(
 	ctx context.Context,
 	box PostingMailbox,
 	part mail.Part,
 	digests map[[sha256.Size]byte]bool,
-) ([]byte, error) {
-	contentType, accepted := voucherType(part)
-	if !accepted || contentType != typePDF {
-		return nil, nil
+	template *posting.ReceiptTemplate,
+) (posting.Voucher, error) {
+	var unread posting.Voucher
+
+	if len(digests) == 0 {
+		return unread, posting.ErrReceiptUnreadable
 	}
 
 	data, err := box.Download(ctx, part, MaxBytes)
 	if err != nil {
-		return nil, fmt.Errorf("download voucher for matching: %w", err)
+		return unread, fmt.Errorf("download voucher for matching: %w", err)
 	}
 
 	if !digests[sha256.Sum256(data)] {
-		return nil, nil
+		return unread, posting.ErrReceiptUnreadable
 	}
 
-	return data, nil
+	evidence, err := template.ReadPDF(ctx, data)
+	if err != nil {
+		return unread, fmt.Errorf("read supplier receipt: %w", err)
+	}
+
+	return evidence, nil
 }
 
 func (scan *purchaseScan) add(

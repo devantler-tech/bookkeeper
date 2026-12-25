@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -184,7 +185,13 @@ func TestReceiptSocketTellsAnUnreadablePDFFromABrokenWorker(t *testing.T) {
 
 			script := []byte("#!/bin/sh\n" + test.script)
 
+			// A process started while the file is open for writing would keep it busy.
+			syscall.ForkLock.RLock()
+
 			err := os.WriteFile(extractor, script, 0o700) //nolint:gosec // Must be executable.
+
+			syscall.ForkLock.RUnlock()
+
 			if err != nil {
 				t.Fatal(err)
 			}

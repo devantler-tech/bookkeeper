@@ -215,7 +215,8 @@ receipts for up to 35 days, giving drafts time to become ready. It also checks o
 receipts for conflicts. Ambiguous matches remain available for review. Conflicting documents,
 scanned PDFs and unsupported layouts remain in the receipt folder.
 
-A signed receipt that cannot be read may belong to the same card payment as one that can. With
+A receipt that cannot be read, or whose signature cannot be verified, may belong to the same card
+payment as one that can. With
 `allowCardMatch`, Bookkeeper then holds the supplier's receipts from the days around it, and
 `mailsWithUnreadReceipts` in the summary counts such mails. Book the unread receipt by hand and move
 its mail out of the folder to release the others. An invoice sent in the same mail as a readable
