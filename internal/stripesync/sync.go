@@ -335,8 +335,7 @@ func matchesInvoice(movement stripe.Movement, invoice stripe.Invoice) bool {
 		movement.Amount == invoice.Total && movement.Amount == invoice.Paid
 }
 
-// payout moves the money from the Stripe balance to the bank. With several equal bank lines the
-// oldest is used: both sides of every such entry are the same, so the books end up right.
+// payout uses the oldest eligible bank line only if every match points to the same account.
 func (r run) payout(ctx context.Context, movement stripe.Movement) (numina.Entry, error) {
 	if movement.Failed || movement.Amount >= 0 || movement.Fee != 0 || movement.Arrival.IsZero() {
 		return numina.Entry{}, reviewError{movement.Created}
@@ -352,6 +351,12 @@ func (r run) payout(ctx context.Context, movement stripe.Movement) (numina.Entry
 
 	if len(deposits) > 0 {
 		deposit := deposits[0]
+
+		for _, other := range deposits[1:] {
+			if other.Account != deposit.Account {
+				return numina.Entry{}, reviewError{movement.Created}
+			}
+		}
 
 		return numina.Entry{
 			Reference:  "",

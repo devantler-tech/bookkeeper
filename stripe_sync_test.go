@@ -328,20 +328,80 @@ func TestSyncStripeMatchesAPayoutToItsBankLine(t *testing.T) {
 		t.Fatalf("a payout that is not in the bank yet must wait: %d %s", code, out)
 	}
 
-	line := `{"id":%q,"ledger_account_number":5820,"currency":"DKK","agent_processing":%t,` +
-		`"date":"2027-01-0%d","journal_entries":[%s]}`
+	date := func(days int) string { return arrival.AddDate(0, 0, days).Format(dayLayout) }
+	line := `{"id":%q,"ledger_account_number":%d,"currency":%q,"agent_processing":%t,` +
+		`"date":%q,"journal_entries":[%s]}`
 	fake.bank = "[" + strings.Join([]string{
-		fmt.Sprintf(line, "newest", false, 5, ""),
-		fmt.Sprintf(line, "oldest", false, 4, ""),
-		fmt.Sprintf(line, "busy", true, 3, ""),
-		fmt.Sprintf(line, "explained", false, 2, `{"id":"entry","state":"draft"}`),
+		fmt.Sprintf(line, "newest", 5820, "DKK", false, date(3), ""),
+		fmt.Sprintf(line, "oldest", 5820, "DKK", false, date(2), ""),
+		fmt.Sprintf(line, "busy", 5830, "DKK", true, date(1), ""),
+		fmt.Sprintf(
+			line,
+			"explained",
+			5830,
+			"DKK",
+			false,
+			date(0),
+			`{"id":"entry","state":"draft"}`,
+		),
+		fmt.Sprintf(line, "other-currency", 5830, "EUR", false, date(-1), ""),
 	}, ",") + "]"
 
-	code, sum, out = fake.run(t)
-	if code != 0 || sum["drafted"] != 1 || fake.draftLines(t, 0) != "5820 95.00; 5800 -95.00" ||
-		fake.drafts[0]["bank_transaction_id"] != "oldest" ||
-		fake.drafts[0]["date"] != "2027-01-04" {
-		t.Fatalf("unexpected payout: %d %v %s", code, fake.drafts, out)
+	fake.checkPayoutOnce(t, "oldest")
+
+	if fake.draftLines(t, 0) != "5820 95.00; 5800 -95.00" || fake.drafts[0]["date"] != date(2) {
+		t.Fatal("unexpected payout lines or date")
+	}
+}
+
+func TestSyncStripeReviewsConflictingPayoutAccounts(t *testing.T) {
+	t.Parallel()
+
+	arrival := time.Now().AddDate(0, 0, -3)
+	source := fmt.Sprintf(`{"arrival_date":%d,"livemode":false}`, arrival.Unix())
+	payout := movement("payout", "payout", arrival, -9500, 0, source)
+	line := func(id string, account, days int) string {
+		return fmt.Sprintf(`{"id":%q,"ledger_account_number":%d,`+
+			`"currency":"DKK","date":%q,"journal_entries":[]}`,
+			id, account, arrival.AddDate(0, 0, days).Format(dayLayout))
+	}
+
+	for name, deposits := range map[string][]string{
+		"one order":        {line("new", 5820, 1), line("old", 5830, 0)},
+		"other order":      {line("new", 5830, 1), line("old", 5820, 0)},
+		"oldest two agree": {line("new", 5830, 1), line("middle", 5820, 0), line("old", 5820, -1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fake := newBooks(t, "", payout)
+			fake.bank = "[" + strings.Join(deposits, ",") + "]"
+
+			for range 2 {
+				code, sum, out := fake.run(t)
+				if code != 1 || sum["review"] != 1 || sum["newReview"] != 1 ||
+					len(fake.drafts) != 0 {
+					t.Fatalf("expected review without a draft: %d %s", code, out)
+				}
+			}
+
+			// Once only one eligible deposit remains, link it exactly once.
+			fake.bank = "[" + deposits[0] + "]"
+
+			fake.checkPayoutOnce(t, "new")
+		})
+	}
+}
+
+func (b *books) checkPayoutOnce(t *testing.T, bankLine string) {
+	t.Helper()
+
+	for _, outcome := range []string{"drafted", "existing"} {
+		code, sum, out := b.run(t)
+		if code != 0 || sum[outcome] != 1 || len(b.drafts) != 1 ||
+			b.drafts[0]["bank_transaction_id"] != bankLine {
+			t.Fatalf("expected one linked draft: %d %s", code, out)
+		}
 	}
 }
 

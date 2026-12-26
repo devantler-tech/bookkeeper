@@ -116,6 +116,9 @@ the Stripe balance becomes one draft in Numina, which you book there yourself:
 | Payout            | A transfer from the Stripe balance account to the bank, tied to its bank line. It waits until that line exists. |
 | Stripe's own fees | A fee with the VAT code you set in `stripe.vatCodes.serviceFees`.                                               |
 
+If several deposits match a payout, Bookkeeper uses the oldest one when all matches are on the
+same bank account. If the accounts differ, it counts the payout under `review` and leaves it undrafted.
+
 **VAT is read from the Stripe invoice, never guessed.** The tax rate you name in `salesTaxRate` is a
 Danish sale. No VAT is an EU sale only when the invoice says reverse charge, has a VAT number from
 another EU country, and a Numina contact has that number. A payment is counted under `review` and
