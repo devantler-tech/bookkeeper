@@ -14,6 +14,7 @@ import (
 
 const (
 	numinaCompanyArg      = "--numina-company-id"
+	numinaFileArg         = "--numina-token-file"
 	numinaURLArg          = "--numina-url"
 	sinceArg              = "--since"
 	testNuminaProfilePath = "/v1/me"
@@ -101,6 +102,11 @@ func TestCollectVouchersRejectsUnverifiedCompanyBeforeReadingMail(t *testing.T) 
 
 func assertCompanyRefusal(t *testing.T, status int, profile string) {
 	t.Helper()
+	assertProfileRefusal(t, status, profile, numinaCompanyArg, fixtureCompanyID)
+}
+
+func assertProfileRefusal(t *testing.T, status int, profile string, flags ...string) {
+	t.Helper()
 
 	var profileCalls atomic.Int32
 
@@ -133,8 +139,7 @@ func assertCompanyRefusal(t *testing.T, status int, profile string) {
 		numinaSrv.URL,
 		secret(t, "fixture-password"),
 		secret(t, fixtureUploadKey),
-		numinaCompanyArg,
-		fixtureCompanyID,
+		flags...,
 	)
 	if code := run(context.Background(), cmd, &out, newHTTPClient()); code != 1 ||
 		profileCalls.Load() != 1 || !strings.Contains(out.String(), "before reading mail") {

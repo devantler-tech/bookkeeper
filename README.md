@@ -69,8 +69,29 @@ For mounted settings, use `--mail-user-file` for the mailbox name and
 Each file holds a single line. Choose one input form for each setting.
 
 Set `numina.companyId` in Helm or pass `--numina-company-id` to bind a run to the approved company
-UUID. For a sandbox run, use the test company's UUID. Bookkeeper checks the company and the exact
-`documents:write` scope of the API key before reading mail.
+UUID. For a sandbox run, use the test company's UUID. Before reading mail, the regular collector
+checks the exact `documents:write` profile even when no company ID is configured. If the identity
+check fails, the mailbox stays untouched.
+
+### Rehearse both jobs in one Numina sandbox
+
+The two commands can share one test key. The regular jobs and Helm defaults keep their separate
+profiles. Use the shared profile only in an isolated rehearsal with a synthetic mailbox and Stripe
+test data. Leave posting and the regular schedules off.
+
+- Confirm the test company in Numina. Mount its previously verified UUID as a read-only, single-line
+  file in the test jobs only. The identity API reports a company UUID but no sandbox marker.
+  Never populate this file from the key under test or from the command's company argument.
+- In Numina's custom permissions, select write for attachments and journal entries, read for
+  contacts and bank data, and no access elsewhere. Check that the selected write groups include
+  read access. Keep the existing key available during the trial.
+- Give both commands the same test key file and `--numina-company-id`. Add
+  `--shared-sandbox-company-file /run/test/company-id` to each command. Keep the file separate
+  from the key. Its UUID, the command's expected UUID and Numina's answer must agree.
+  The commands reject extra or missing permissions, live Stripe mode and posting options.
+- Verify one synthetic receipt upload and replay, then the expected Stripe drafts and replay.
+  Switch the test jobs only after both pass. To roll back, remove the shared option and restore
+  the original key assignments before running either job again.
 
 ## Book Stripe payments
 

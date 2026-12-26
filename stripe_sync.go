@@ -34,6 +34,7 @@ var (
 
 type stripeOptions struct {
 	stripeURL, stripeKeyFile, numinaURL, numinaTokenFile, numinaCompanyID, since string
+	sandbox                                                                      sandboxPin
 
 	live bool
 	sync stripesync.Options
@@ -67,7 +68,12 @@ func runStripeSync(
 
 	books := numina.New(opts.numinaURL, token, httpClient)
 
-	err = books.VerifyJournalCompany(ctx, opts.numinaCompanyID)
+	verify := books.VerifyJournalCompany
+	if opts.sandbox != "" {
+		verify = books.VerifySharedSandbox
+	}
+
+	err = verify(ctx, opts.numinaCompanyID)
 	if err != nil {
 		log.Error("run stopped before reading Stripe", "error", err.Error())
 
@@ -112,6 +118,7 @@ func parseStripeFlags(args []string, output io.Writer) (stripeOptions, error) {
 	)
 	flags.BoolVar(&opts.live, "live", false, "read live payments instead of test payments")
 	numinaFlags(flags, &opts.numinaURL, &opts.numinaTokenFile, &opts.numinaCompanyID)
+	opts.sandbox.register(flags)
 	flags.StringVar(&opts.since, "since", "", "first day to book, as YYYY-MM-DD in Danish time")
 	flags.IntVar(&accounts.Balance, "balance-account", 0, "account for the money Stripe holds")
 	flags.IntVar(&accounts.Fees, "fee-account", 0, "account for Stripe's fees")
@@ -152,8 +159,13 @@ func parseStripeFlags(args []string, output io.Writer) (stripeOptions, error) {
 }
 
 func (o *stripeOptions) validate() error {
+	err := o.sandbox.validate(o.numinaCompanyID, o.live)
+	if err != nil {
+		return err
+	}
+
 	for _, address := range []string{o.stripeURL, o.numinaURL} {
-		err := checkURL(address)
+		err = checkURL(address)
 		if err != nil {
 			return err
 		}
@@ -163,7 +175,7 @@ func (o *stripeOptions) validate() error {
 		return errNuminaCompanyID
 	}
 
-	err := checkAccounts(o.sync.Accounts)
+	err = checkAccounts(o.sync.Accounts)
 	if err != nil {
 		return err
 	}

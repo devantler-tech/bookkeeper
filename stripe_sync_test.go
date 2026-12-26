@@ -220,7 +220,7 @@ func (b *books) run(t *testing.T, extra ...string) (int, map[string]int, string)
 		"--stripe-url", b.URL,
 		numinaURLArg, b.URL,
 		"--stripe-key-file", secret(t, fixtureStripeKey),
-		"--numina-token-file", secret(t, fixtureJournalKey),
+		numinaFileArg, secret(t, fixtureJournalKey),
 		numinaCompanyArg, fixtureCompanyID,
 		sinceArg, time.Now().AddDate(0, 0, -20).Format(dayLayout),
 		"--balance-account", "5800",

@@ -78,6 +78,7 @@ type options struct {
 	numinaURL        string
 	numinaTokenFile  string
 	numinaCompanyID  string
+	sandbox          sandboxPin
 	folder           string
 	limit            int
 	sinceDay         string // calendar day supplied directly or in the file
@@ -139,6 +140,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"file holding the mail account's password",
 	)
 	numinaFlags(flags, &opts.numinaURL, &opts.numinaTokenFile, &opts.numinaCompanyID)
+	opts.sandbox.register(flags)
 	flags.StringVar(&opts.folder, "folder", "", "folder to read; empty means the inbox")
 	flags.IntVar(&opts.limit, "limit", defaultLimit, "the most mails one run reads (1-500)")
 	flags.StringVar(
@@ -196,7 +198,12 @@ func (o *options) validateFlagSelection(provided map[string]bool) error {
 // validate resolves file-backed settings and checks the collection inputs before
 // the caller opens the password and token files.
 func (o *options) validate() error {
-	err := checkURL(o.mailURL)
+	err := o.sandbox.validate(o.numinaCompanyID, o.posting.configured())
+	if err != nil {
+		return err
+	}
+
+	err = checkURL(o.mailURL)
 	if err != nil {
 		return fmt.Errorf("--mail-url %w", err)
 	}
@@ -280,8 +287,8 @@ func collectVouchers(
 ) int {
 	inbox := numina.New(opts.numinaURL, creds.numinaToken, httpClient)
 
-	if opts.posting.policyPath == "" && opts.numinaCompanyID != "" {
-		err := inbox.VerifyUploadCompany(ctx, opts.numinaCompanyID)
+	if opts.posting.policyPath == "" {
+		err := opts.verifyInbox(ctx, inbox)
 		if err != nil {
 			log.Error("run stopped before reading mail", "error", err.Error())
 
