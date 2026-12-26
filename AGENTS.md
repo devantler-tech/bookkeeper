@@ -4,9 +4,10 @@
 
 `devantler-tech/bookkeeper` sends supplier invoices from a mailbox to
 [Numina](https://numina.app), a registered Danish bookkeeping system, and drafts
-the journal entries for Stripe payments there. It is one Go program with two
-commands, `collect-vouchers` and `sync-stripe`, and a Helm chart that runs each
-as a daily Kubernetes CronJob. Every decision is a fixed rule: no AI, no model
+the journal entries for Stripe payments there. Its Helm chart runs `collect-vouchers`
+and `sync-stripe` as daily Kubernetes CronJobs. The separate `verify-sandbox` command
+checks the shared test key on demand without running either job.
+Every decision is a fixed rule: no AI, no model
 tokens. The module path is `github.com/devantler-tech/bookkeeper`, and the Go
 version is whatever `go.mod` declares.
 
@@ -28,6 +29,7 @@ and verifies the result in Numina.
 - `internal/stripesync` — the rules that turn a Stripe movement into a draft, or leave it for review.
 - `posting_config.go` — the posting pass's settings and policy checks.
 - `stripe_sync.go` — the `sync-stripe` flags and key checks.
+- `sandbox_check.go` — a read-only identity check with a fixed destination and no job credentials beyond the test key.
 - `charts/bookkeeper` — the Helm chart (two CronJobs, ServiceAccount, values schema).
 - `CLAUDE.md` and `GEMINI.md` import this file below a project instructions heading.
   Keep all project guidance here.

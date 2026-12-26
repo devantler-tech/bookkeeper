@@ -1,6 +1,7 @@
 // Command bookkeeper keeps a Numina company's books moving without AI tokens. Its
 // collect-vouchers command sends supplier invoices from a JMAP mailbox to Numina's inbox, and
 // sync-stripe drafts the journal entries for payments taken through Stripe.
+// verify-sandbox checks the shared test key before either job runs.
 package main
 
 import (
@@ -49,7 +50,10 @@ const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.examp
 Usage: bookkeeper sync-stripe --stripe-key-file <path> [--live]
 	--numina-token-file <path> --numina-company-id <UUID> --since <YYYY-MM-DD>
 	--balance-account <n> --fee-account <n> --sales-account <n> --eu-sales-account <n>
-	--sales-tax-rate <txr_...> [flags]`
+	--sales-tax-rate <txr_...> [flags]
+
+Usage: bookkeeper verify-sandbox --numina-token-file <path>
+	--numina-company-id <UUID> --shared-sandbox-company-file <path>`
 
 var (
 	errURLRequired      = errors.New("is required")
@@ -95,6 +99,10 @@ type credentials struct {
 
 func run(ctx context.Context, args []string, output io.Writer, httpClient *http.Client) int {
 	log := slog.New(slog.NewJSONHandler(output, nil))
+	if len(args) > 0 && args[0] == verifySandbox {
+		return runSandboxCheck(ctx, args[1:], httpClient, log)
+	}
+
 	if len(args) > 0 && args[0] == syncStripe {
 		return runStripeSync(ctx, args[1:], output, httpClient, log)
 	}
@@ -174,7 +182,7 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 	return opts, err
 }
 
-// numinaFlags adds the settings both commands use to reach the books.
+// numinaFlags adds the settings both daily jobs use to reach the books.
 func numinaFlags(flags *flag.FlagSet, address, tokenFile, companyID *string) {
 	flags.StringVar(address, "numina-url", numina.DefaultBaseURL, "Numina API base URL")
 	flags.StringVar(tokenFile, "numina-token-file", "", "file holding the Numina API key")
