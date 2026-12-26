@@ -13,11 +13,28 @@ import (
 var (
 	errProfileRefused  = errors.New("numina refused the credential check")
 	errProfileMismatch = errors.New("the Numina company or upload permission did not match")
+	errSandboxMismatch = errors.New("the shared sandbox company or permissions did not match")
 )
 
 // VerifyUploadCompany uses the same API key as subsequent uploads to verify its company and scope.
 func (c *Client) VerifyUploadCompany(ctx context.Context, expectedID string) error {
 	return c.verifyCompany(ctx, expectedID, errProfileMismatch, "documents:write")
+}
+
+// VerifySharedSandbox checks the exact combined profile after the caller
+// has matched the expected ID to an independently provisioned test company.
+func (c *Client) VerifySharedSandbox(ctx context.Context, expectedID string) error {
+	return c.verifyCompany(
+		ctx,
+		expectedID,
+		errSandboxMismatch,
+		"bank:read",
+		"contacts:read",
+		"documents:read",
+		"documents:write",
+		"journal:read",
+		"journal:write",
+	)
 }
 
 // verifyCompany checks the key's company and that it holds exactly these scopes, in sorted order.

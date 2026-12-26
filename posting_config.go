@@ -70,8 +70,12 @@ func (p *postingFlags) register(flags *flag.FlagSet) {
 	)
 }
 
+func (p *postingFlags) configured() bool {
+	return p.policyPath != "" || p.tokenPath != "" || p.apply || p.receiptSidecar
+}
+
 func (p *postingFlags) validate() error {
-	if p.policyPath == "" && p.tokenPath == "" && !p.apply && !p.receiptSidecar {
+	if !p.configured() {
 		return nil
 	}
 
