@@ -89,6 +89,17 @@ test data. Leave posting and the regular schedules off.
   `--shared-sandbox-company-file /run/test/company-id` to each command. Keep the file separate
   from the key. Its UUID, the command's expected UUID and Numina's answer must agree.
   The commands reject extra or missing permissions, live Stripe mode and posting options.
+- Run the following check in a protected job with only the test key and the approved company
+  file mounted. It reads the Numina identity endpoint and exits before either daily job runs.
+  A nonzero exit stops the rehearsal. A successful check confirms the company and permissions
+  only. Neither mail nor Stripe access is required.
+
+  ```sh
+  bookkeeper verify-sandbox --numina-token-file /run/test/key \
+    --numina-company-id "$EXPECTED_TEST_COMPANY_ID" \
+    --shared-sandbox-company-file /run/test/company-id
+  ```
+
 - Verify one synthetic receipt upload and replay, then the expected Stripe drafts and replay.
   Switch the test jobs only after both pass. To roll back, remove the shared option and restore
   the original key assignments before running either job again.
