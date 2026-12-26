@@ -6,27 +6,28 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 const (
-	sandboxArg     = "--shared-sandbox-company-file"
-	sandboxProfile = `{"auth_type":"api_key","user":null,"company":{"id":"` + fixtureCompanyID +
+	sandboxArg       = "--shared-sandbox-company-file"
+	fixtureSharedKey = "fixture-shared-sandbox-key"
+	sandboxProfile   = `{"auth_type":"api_key","user":null,"company":{"id":"` + fixtureCompanyID +
 		`"},"scopes":["journal:write","documents:write","journal:read","contacts:read","bank:read","documents:read"]}`
 )
 
-func checkSandboxDraftReplay(t *testing.T, pin, token string) {
+func checkSandboxDraftReplay(t *testing.T, fake *books, api, pin, token string) {
 	t.Helper()
 
-	fake := newBooks(t, danishInvoice, movement("sale", "charge", recently(), 10000, 330, paidBy))
-	fake.profile = sandboxProfile
+	extra := []string{sandboxArg, pin, numinaFileArg, token, numinaURLArg, api}
 
-	code, sum, out := fake.run(t, sandboxArg, pin, "--numina-token-file", token)
+	code, sum, out := fake.run(t, extra...)
 	if code != 0 || sum["drafted"] != 1 || fake.documents != 1 {
 		t.Fatalf("expected the sandbox draft and its attachment: %d %s", code, out)
 	}
 
-	code, sum, out = fake.run(t, sandboxArg, pin, "--numina-token-file", token)
+	code, sum, out = fake.run(t, extra...)
 	if code != 0 || sum["existing"] != 1 || len(fake.drafts) != 1 || fake.documents != 1 {
 		t.Fatalf("sandbox replay must preserve the draft and attachment: %d %s", code, out)
 	}
@@ -36,36 +37,51 @@ func TestSharedSandboxRehearsesBothJobs(t *testing.T) {
 	t.Parallel()
 
 	pin := secret(t, fixtureCompanyID+"\n")
-	token := secret(t, fixtureJournalKey)
-	checkSandboxDraftReplay(t, pin, token)
+	token := secret(t, fixtureSharedKey)
+	fake := newBooks(t, danishInvoice, movement("sale", "charge", recently(), 10000, 330, paidBy))
+	fake.profile = sandboxProfile
 
-	var moved []string
+	var (
+		moved             []string
+		profiles, uploads atomic.Int32
+	)
 
 	mailbox := mailServer(t, &moved)
-	invoice := httptest.NewServer(
+	api := httptest.NewServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
-			if req.Header.Get("Authorization") != "Bearer "+fixtureJournalKey {
-				t.Error("the collector must use the same test key")
+			if req.Header.Get("Authorization") != "Bearer "+fixtureSharedKey {
+				t.Error("both jobs must use the shared test key")
 			}
 
 			switch req.Method + " " + req.URL.Path {
 			case "GET /v1/me":
-				_, _ = io.WriteString(writer, sandboxProfile)
+				profiles.Add(1)
 			case "POST /v1/attachments":
+				uploads.Add(1)
 				writer.WriteHeader(http.StatusCreated)
 				_, _ = io.WriteString(writer, `{"attachment":{"id":"d1"}}`)
-			default:
-				t.Error("unexpected receipt operation")
-				http.NotFound(writer, req)
+
+				return
 			}
+
+			fake.Config.Handler.ServeHTTP(writer, req)
 		}),
 	)
-	t.Cleanup(invoice.Close)
+	t.Cleanup(api.Close)
 
-	cmd := args(mailbox.URL, invoice.URL, secret(t, "fixture-password"), token,
+	checkSandboxDraftReplay(t, fake, api.URL, pin, token)
+
+	cmd := args(mailbox.URL, api.URL, secret(t, "fixture-password"), token,
 		numinaCompanyArg, fixtureCompanyID, sandboxArg, pin)
-	if run(t.Context(), cmd, io.Discard, newHTTPClient()) != 0 || len(moved) != 1 {
-		t.Fatal("expected a single receipt to upload and be marked")
+	for range 2 {
+		if run(t.Context(), cmd, io.Discard, newHTTPClient()) != 0 || len(moved) != 1 ||
+			uploads.Load() != 1 {
+			t.Fatal("expected one receipt to upload and be marked across both runs")
+		}
+	}
+
+	if profiles.Load() != 4 {
+		t.Fatal("each job must verify the shared profile on both runs")
 	}
 }
 
@@ -88,7 +104,18 @@ func TestSharedSandboxRefusesUnexpectedProfiles(t *testing.T) {
 			fake := newBooks(t, danishInvoice)
 			fake.profile = profile
 
-			code, _, out := fake.run(t, sandboxArg, secret(t, fixtureCompanyID))
+			pin := secret(t, fixtureCompanyID)
+			assertProfileRefusal(
+				t,
+				http.StatusOK,
+				profile,
+				numinaCompanyArg,
+				fixtureCompanyID,
+				sandboxArg,
+				pin,
+			)
+
+			code, _, out := fake.run(t, sandboxArg, pin)
 			if code != 1 || fake.from != "" || !strings.Contains(out, "before reading Stripe") {
 				t.Fatal("unexpected profile reached Stripe or failed for another reason")
 			}
@@ -99,6 +126,7 @@ func TestSharedSandboxRefusesUnexpectedProfiles(t *testing.T) {
 func TestSharedSandboxIsOptIn(t *testing.T) {
 	t.Parallel()
 	assertCompanyRefusal(t, http.StatusOK, sandboxProfile)
+	assertProfileRefusal(t, http.StatusOK, sandboxProfile)
 	fake := newBooks(t, danishInvoice)
 
 	fake.profile = sandboxProfile

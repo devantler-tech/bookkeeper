@@ -68,6 +68,9 @@ func jmapResult(method string, moved *[]string) map[string]any {
 		}
 	case "Email/query":
 		result["ids"] = []string{"e1"}
+		if len(*moved) > 0 {
+			result["ids"] = []string{}
+		}
 	case "Email/get":
 		result["list"] = []any{
 			map[string]any{
@@ -94,7 +97,13 @@ func jmapResult(method string, moved *[]string) map[string]any {
 func numinaServer(t *testing.T, status int) *httptest.Server {
 	t.Helper()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == testNuminaProfilePath {
+			_, _ = io.WriteString(writer, fixtureProfile)
+
+			return
+		}
+
 		writer.WriteHeader(status)
 		_, _ = io.WriteString(writer, `{"attachment":{"id":"d1"},"duplicate":false}`)
 	}))
@@ -127,7 +136,7 @@ func args(mailURL, numinaURL, password, token string, extra ...string) []string 
 		password,
 		numinaURLArg,
 		numinaURL,
-		"--numina-token-file",
+		numinaFileArg,
 		token,
 		sinceArg,
 		"2026-01-01",

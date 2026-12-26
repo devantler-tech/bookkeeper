@@ -52,12 +52,17 @@ func (pin *sandboxPin) validate(companyID string, forbidden bool) error {
 }
 
 func (o *options) verifyInbox(ctx context.Context, inbox *numina.Client) error {
-	verify := inbox.VerifyUploadCompany
-	if o.sandbox != "" {
-		verify = inbox.VerifySharedSandbox
+	var err error
+
+	switch {
+	case o.sandbox != "":
+		err = inbox.VerifySharedSandbox(ctx, o.numinaCompanyID)
+	case o.numinaCompanyID != "":
+		err = inbox.VerifyUploadCompany(ctx, o.numinaCompanyID)
+	default:
+		err = inbox.VerifyUploadProfile(ctx)
 	}
 
-	err := verify(ctx, o.numinaCompanyID)
 	if err != nil {
 		return fmt.Errorf("check receipt profile: %w", err)
 	}

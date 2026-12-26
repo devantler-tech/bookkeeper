@@ -287,7 +287,7 @@ func collectVouchers(
 ) int {
 	inbox := numina.New(opts.numinaURL, creds.numinaToken, httpClient)
 
-	if opts.posting.policyPath == "" && opts.numinaCompanyID != "" {
+	if opts.posting.policyPath == "" {
 		err := opts.verifyInbox(ctx, inbox)
 		if err != nil {
 			log.Error("run stopped before reading mail", "error", err.Error())
