@@ -316,17 +316,25 @@ func TestSyncStripeBooksAnEUCompanyWithoutVATOnItsContact(t *testing.T) {
 	}
 }
 
+func recentPayout() (time.Time, string) {
+	arrival := time.Now().AddDate(0, 0, -3)
+	source := fmt.Sprintf(`{"arrival_date":%d,"livemode":false}`, arrival.Unix())
+
+	return arrival, movement("payout", "payout", arrival, -9500, 0, source)
+}
+
 func TestSyncStripeMatchesAPayoutToItsBankLine(t *testing.T) {
 	t.Parallel()
 
-	arrival := time.Now().AddDate(0, 0, -3)
-	source := fmt.Sprintf(`{"arrival_date":%d,"livemode":false}`, arrival.Unix())
-	fake := newBooks(t, "", movement("payout", "payout", arrival, -9500, 0, source))
+	arrival, payout := recentPayout()
+	fake := newBooks(t, "", payout)
 
 	code, sum, out := fake.run(t)
 	if code != 0 || sum["waiting"] != 1 || len(fake.drafts) != 0 {
 		t.Fatalf("a payout that is not in the bank yet must wait: %d %s", code, out)
 	}
+
+	const draft = `{"id":"entry","state":"draft"}`
 
 	date := func(days int) string { return arrival.AddDate(0, 0, days).Format(dayLayout) }
 	line := `{"id":%q,"ledger_account_number":%d,"currency":%q,"agent_processing":%t,` +
@@ -335,15 +343,7 @@ func TestSyncStripeMatchesAPayoutToItsBankLine(t *testing.T) {
 		fmt.Sprintf(line, "newest", 5820, "DKK", false, date(3), ""),
 		fmt.Sprintf(line, "oldest", 5820, "DKK", false, date(2), ""),
 		fmt.Sprintf(line, "busy", 5830, "DKK", true, date(1), ""),
-		fmt.Sprintf(
-			line,
-			"explained",
-			5830,
-			"DKK",
-			false,
-			date(0),
-			`{"id":"entry","state":"draft"}`,
-		),
+		fmt.Sprintf(line, "explained", 5830, "DKK", false, date(0), draft),
 		fmt.Sprintf(line, "other-currency", 5830, "EUR", false, date(-1), ""),
 	}, ",") + "]"
 
@@ -357,9 +357,7 @@ func TestSyncStripeMatchesAPayoutToItsBankLine(t *testing.T) {
 func TestSyncStripeReviewsConflictingPayoutAccounts(t *testing.T) {
 	t.Parallel()
 
-	arrival := time.Now().AddDate(0, 0, -3)
-	source := fmt.Sprintf(`{"arrival_date":%d,"livemode":false}`, arrival.Unix())
-	payout := movement("payout", "payout", arrival, -9500, 0, source)
+	arrival, payout := recentPayout()
 	line := func(id string, account, days int) string {
 		return fmt.Sprintf(`{"id":%q,"ledger_account_number":%d,`+
 			`"currency":"DKK","date":%q,"journal_entries":[]}`,
