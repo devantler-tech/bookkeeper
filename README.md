@@ -42,7 +42,7 @@ carry counts only, never senders, subjects, file names or mail IDs. An invoice i
 caught by Numina's own missing-voucher reminder.
 
 For help automating another workflow between systems, see
-[Devantler Tech’s integration services](https://devantler.tech/#services).
+[Devantler Tech’s integration services](https://devantler.tech/integrations/#numina-title).
 
 ## Inputs
 
