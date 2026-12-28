@@ -39,7 +39,7 @@ jobs:
     steps:
       - &prepare-workspace
         name: 📥 Prepare read-only workspace
-        uses: devantler-tech/.github/actions/prepare-read-only-workspace@f5aaec85abc35059317b5063d8657817b54f4321 # v28.0.3
+        uses: devantler-tech/.github/actions/prepare-read-only-workspace@c3268c3c323a491efbc2b5b63d12eace6fa7d1a0 # v28.5.0
       # Each language CodeQL can analyse is included when a tracked file of its kind
       # exists; GitHub Actions workflows are always analysed.
       - name: 🧭 Detect
@@ -101,7 +101,10 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           config-file: ${{ needs.languages.outputs.config }}
-          queries: ${{ needs.languages.outputs.config == '' && 'security-extended' || '' }}
+          # code-quality holds the rules of GitHub's managed Code Quality check. GitHub never starts
+          # that check for a pull request from a fork, but this scan runs there too. With a `+`, the
+          # rules are added to those of the configuration file.
+          queries: ${{ needs.languages.outputs.config == '' && 'security-extended,code-quality' || '+code-quality' }}
       - name: 🏗️ Autobuild
         if: matrix.build-mode == 'autobuild'
         uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
