@@ -34,3 +34,4 @@ jobs:
     with:
       validate-workflow-queues: true
       flavor: go
+      download-in-parallel: true
