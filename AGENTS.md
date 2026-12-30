@@ -79,6 +79,5 @@ Conventional-Commit titles, trust gate, signed commits) come from the
 devantler-tech monorepo `AGENTS.md`. Never run an external contributor's
 branch locally.
 
-Task menu (≤1 high-value item per run): triage new issues and PRs; keep
-dependencies, the Go toolchain and pinned actions current; keep CI green;
-maintain your own PRs.
+Maintenance tasks: triage new issues and PRs; keep dependencies, the Go
+toolchain and pinned actions current; keep CI green; maintain your own PRs.
