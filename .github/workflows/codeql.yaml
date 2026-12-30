@@ -39,7 +39,7 @@ jobs:
     steps:
       - &prepare-workspace
         name: 📥 Prepare read-only workspace
-        uses: devantler-tech/.github/actions/prepare-read-only-workspace@ac8b313d4c1ff0892706f85a75c8797ac310b864 # v28.15.1
+        uses: devantler-tech/.github/actions/prepare-read-only-workspace@eb8a96ecc08da3e1a56b8e1e55557ff3cab6239e # v28.22.0
       # Each language CodeQL can analyse is included when a tracked file of its kind
       # exists; GitHub Actions workflows are always analysed.
       - name: 🧭 Detect
