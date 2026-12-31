@@ -28,7 +28,7 @@ const (
 )
 
 var (
-	// ErrReceiptUnreadable means no text could be taken from the PDF.
+	// ErrReceiptUnreadable means the PDF text or an identified credit note's facts could not be read.
 	ErrReceiptUnreadable = errors.New("receipt PDF cannot be read")
 
 	// ErrReceiptLayout means the text of the PDF is not in the approved receipt layout.
@@ -54,6 +54,7 @@ var (
 
 // ReceiptFields describe the approved layout of a supplier's voucher. Issuer and Recipient match
 // identifying text. Reference, IssuedDate, GrossAmount and Currency each capture one value.
+// For a credit note, GrossAmount includes the leading minus sign in its capture.
 // VATAmount is optional and captures the printed VAT. Danish VAT is only booked when it is read.
 // SmallPrint is optional and holds the exact refund terms that this supplier prints on every receipt.
 type ReceiptFields struct {
@@ -144,6 +145,7 @@ func compileField(pattern string, groups int) *regexp.Regexp {
 
 // ReadPDF extracts the exact voucher facts and the SHA-256 of the bytes that will be uploaded.
 // Unreadable and unrecognized PDFs stay in the receipt folder for review.
+// An unread credit note can still return held evidence of its purchase reference.
 func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, error) {
 	var unrecognized Voucher
 
@@ -167,13 +169,23 @@ func (t *ReceiptTemplate) ReadPDF(ctx context.Context, data []byte) (Voucher, er
 
 	voucher, matched := t.ReadText(receipt)
 	if !matched {
-		return unrecognized, ErrReceiptLayout
+		if !t.namesBothParties(receipt) || !t.mentionsRefund(receipt) {
+			return unrecognized, ErrReceiptLayout
+		}
+
+		ref := captureOnce(t.reference, receipt)
+		if len(ref) < minReferenceBytes {
+			return unrecognized, ErrReceiptUnreadable
+		}
+
+		voucher.PaymentRef, voucher.Held = ref, true
+		err = ErrReceiptUnreadable
 	}
 
 	digest := sha256.Sum256(data)
 	voucher.SHA256 = hex.EncodeToString(digest[:])
 
-	return voucher, nil
+	return voucher, err
 }
 
 func extractReceiptText(ctx context.Context, data []byte) (string, error) {
@@ -204,7 +216,7 @@ func boundedReceiptText(text string) (string, error) {
 }
 
 // ReadText recognizes purchase facts in text from the voucher using exactly one of each field. A
-// document that mentions a refund, or whose VAT cannot be read, is recognized but held.
+// document with a negative total, refund wording or unreadable VAT is held.
 func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 	var unrecognized Voucher
 
@@ -219,8 +231,8 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 		return unrecognized, false
 	}
 
-	amount, readable := readAmount(captureOnce(t.amount, text))
-	if !readable || amount <= 0 {
+	amount, readable := readReceiptTotal(captureOnce(t.amount, text))
+	if !readable {
 		return unrecognized, false
 	}
 
@@ -235,7 +247,7 @@ func (t *ReceiptTemplate) ReadText(text string) (Voucher, bool) {
 		AttachmentID: "", SHA256: "", PaymentRef: reference,
 		AmountMinor: amount, Currency: currency, Date: date.Format(dayLayout),
 		VATMinor: vat, VATStated: t.vat != nil && vatRead,
-		Held: !vatRead || t.mentionsRefund(text),
+		Held: amount < 0 || !vatRead || t.mentionsRefund(text),
 	}, true
 }
 
@@ -278,6 +290,17 @@ func captureOnce(pattern *regexp.Regexp, text string) string {
 	}
 
 	return strings.TrimSpace(found[0][1])
+}
+
+func readReceiptTotal(value string) (int64, bool) {
+	total, negative := strings.CutPrefix(value, "-")
+
+	amount, readable := readAmount(total)
+	if negative {
+		amount = -amount
+	}
+
+	return amount, readable && amount != 0
 }
 
 func readAmount(value string) (int64, bool) {

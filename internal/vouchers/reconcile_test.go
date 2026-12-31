@@ -346,6 +346,127 @@ func TestReconcileKeepsARefundOutOfNumina(t *testing.T) {
 	}
 }
 
+func TestReconcileHoldsSameMailCreditNote(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	addSameMailCreditNote(box, syntheticRef, "-98.00 DKK")
+
+	source := signedAmountPostingSource(t)
+	inbox, ledger := newInbox(), &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+
+	for _, apply := range []bool{false, true} {
+		got, err := vouchers.Reconcile(
+			t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{source}, apply,
+		)
+		if err != nil || got.Unread != 0 || got.Ambiguous != 2 || got.Eligible != 0 ||
+			len(inbox.uploads) != 0 {
+			t.Fatalf(
+				"reconcile matching credit note = %+v, uploads %d, err %v",
+				got,
+				len(inbox.uploads),
+				err,
+			)
+		}
+
+		checkReconcileCounts(t, got.Posted, ledger, 0, 0)
+	}
+}
+
+func TestReconcileReplaysCreditNoteForADifferentPurchase(t *testing.T) {
+	t.Parallel()
+
+	box, options := postingMailFixture()
+	note := addSameMailCreditNote(box, "TEST-REF-99", "-98.00 EUR")
+	box.addDocument("repeated-credit-note", note)
+
+	source := signedAmountPostingSource(t)
+	source.Policy.AllowCardMatch = true
+	inbox, ledger := newInbox(), &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+
+	for run, want := range []struct{ posted, alreadyPosted int }{
+		{posted: 1, alreadyPosted: 0},
+		{posted: 0, alreadyPosted: 1},
+	} {
+		inbox.duplicate = run > 0
+
+		got, err := vouchers.Reconcile(
+			t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{source}, true,
+		)
+		if err != nil || got.Unread != 0 || got.Ambiguous != 1 ||
+			got.AlreadyPosted != want.alreadyPosted ||
+			len(inbox.uploads) != run+1 {
+			t.Fatalf(
+				"reconcile distinct credit note = %+v, uploads %d, err %v",
+				got,
+				len(inbox.uploads),
+				err,
+			)
+		}
+
+		checkReconcileCounts(t, got.Posted, ledger, want.posted, 1)
+	}
+}
+
+func TestReconcileReviewsAnUnresolvedCreditNoteInTheSameMail(t *testing.T) {
+	t.Parallel()
+
+	for _, scenario := range []struct {
+		name, total, extra        string
+		acceptNegative, cardMatch bool
+	}{
+		{"signed total outside the layout, exact reference", "-98.00 DKK", "", false, false},
+		{"malformed amount", "-98.0 DKK", "", true, true},
+		{"unread currency", "-98.00 ?", "", true, true},
+		{"two purchase references", "-98.00 DKK", "Reference: TEST-REF-99", true, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
+			box, options := postingMailFixture()
+			addSameMailCreditNote(box, syntheticRef, scenario.total, scenario.extra)
+
+			source := testPostingSource(t)
+			if scenario.acceptNegative {
+				source = signedAmountPostingSource(t)
+			}
+
+			source.Policy.AllowCardMatch = scenario.cardMatch
+			inbox, ledger := newInbox(), &postingLedger{bankAvailable: true, linked: 0, booked: 0}
+
+			got, err := vouchers.Reconcile(
+				t.Context(), box, inbox, ledger, options, []vouchers.PostingSource{source}, true,
+			)
+			if err != nil || got.Unread != 1 || got.Ambiguous != 1 || len(inbox.uploads) != 0 {
+				t.Fatalf(
+					"reconcile unread credit note = %+v, uploads %d, err %v",
+					got,
+					len(inbox.uploads),
+					err,
+				)
+			}
+
+			checkReconcileCounts(t, got.Posted, ledger, 0, 0)
+		})
+	}
+}
+
+func addSameMailCreditNote(box *postingBox, ref, total string, extra ...string) []byte {
+	note := receiptPDFWithTotal(
+		"2026-03-01",
+		ref,
+		total,
+		append([]string{"Credit note"}, extra...)...)
+	box.addDocument("credit-note", note)
+	box.messages[0].Attachments = append(
+		box.messages[0].Attachments,
+		box.messages[1].Attachments...)
+	box.messages = box.messages[:1]
+	box.signed = note
+
+	return note
+}
+
 func reconcileOneSupplier(
 	t *testing.T, box *postingBox, options vouchers.Options, cardMatch bool,
 ) (vouchers.PostingSummary, int, *postingLedger) {
@@ -735,22 +856,27 @@ func receiptPDFForReference(ref, extra string) []byte {
 }
 
 func receiptPDFForDateAndReference(date, ref, extra string) []byte {
+	return receiptPDFWithTotal(date, ref, "98.00 DKK", "Test fixture"+extra)
+}
+
+func receiptPDFWithTotal(date, ref, total string, extra ...string) []byte {
 	const content = `BT
 /F1 12 Tf
 40 700 Td (Test Supplier) Tj
 0 -18 Td (Bill to: Test Company) Tj
 0 -18 Td (Reference: REFERENCE-VALUE) Tj
 0 -18 Td (Issued: ISSUE-DATE) Tj
-0 -18 Td (Total paid: 98.00 DKK) Tj
-0 -18 Td (Test fixture`
+0 -18 Td (Total paid: TOTAL-VALUE) Tj
+0 -18 Td (`
 
-	contentWithValues := strings.NewReplacer("REFERENCE-VALUE", ref, "ISSUE-DATE", date).
-		Replace(content)
+	contentWithValues := strings.NewReplacer(
+		"REFERENCE-VALUE", ref, "ISSUE-DATE", date, "TOTAL-VALUE", total,
+	).Replace(content)
 
 	return pdftest.Build(
 		1, pdftest.Catalog(2), pdftest.Pages(3),
 		pdftest.Page(2, 4, "<< /Font << /F1 5 0 R >> >>"),
-		pdftest.Stream("", contentWithValues+extra+") Tj ET"),
+		pdftest.Stream("", contentWithValues+strings.Join(extra, ") Tj\n0 -18 Td (")+") Tj ET"),
 		pdftest.Helvetica(),
 	)
 }
@@ -758,7 +884,21 @@ func receiptPDFForDateAndReference(date, ref, extra string) []byte {
 func testPostingSource(t *testing.T) vouchers.PostingSource {
 	t.Helper()
 
-	template, err := posting.NewReceiptTemplate(posting.ReceiptFields{
+	return postingSourceWithFields(t, testReceiptFields())
+}
+
+func signedAmountPostingSource(t *testing.T) vouchers.PostingSource {
+	t.Helper()
+
+	fields := testReceiptFields()
+	fields.GrossAmount = `(?m)^Total paid: (-?[0-9.]+) [A-Z]{3}$`
+	fields.Currency = `(?m)^Total paid: -?[0-9.]+ ([A-Z]{3})$`
+
+	return postingSourceWithFields(t, fields)
+}
+
+func testReceiptFields() posting.ReceiptFields {
+	return posting.ReceiptFields{
 		Issuer:      `(?m)^Test Supplier$`,
 		Recipient:   `(?m)^Bill to: Test Company$`,
 		Reference:   `(?m)^Reference: ([A-Z0-9-]+)$`,
@@ -768,7 +908,13 @@ func testPostingSource(t *testing.T) vouchers.PostingSource {
 		DateLayout:  "2006-01-02",
 		VATAmount:   "",
 		SmallPrint:  "",
-	})
+	}
+}
+
+func postingSourceWithFields(t *testing.T, fields posting.ReceiptFields) vouchers.PostingSource {
+	t.Helper()
+
+	template, err := posting.NewReceiptTemplate(fields)
 	if err != nil {
 		t.Fatal(err)
 	}

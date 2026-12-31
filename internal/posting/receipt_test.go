@@ -97,6 +97,30 @@ func TestReceiptTemplateHoldsRefundWording(t *testing.T) {
 	}
 }
 
+func TestReceiptTemplateHoldsNegativeTotals(t *testing.T) {
+	t.Parallel()
+
+	fields := receiptFields()
+	fields.GrossAmount = `(?m)^Total paid: (-?[0-9.,]+) [A-Z]{3}$`
+	fields.Currency = `(?m)^Total paid: -?[0-9.,]+ ([A-Z]{3})$`
+	fields.VATAmount = `(?m)^VAT [0-9]+%: (-?[0-9.,]+)$`
+
+	template, err := posting.NewReceiptTemplate(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, amount := range []string{"-1,234.56", "-1.234,56"} {
+		note := strings.Replace(paidReceipt, "123.44", amount, 1) + "VAT 25%: -246.91\n"
+
+		voucher, matched := template.ReadText(note)
+		if !matched || !voucher.Held || voucher.PaymentRef != paymentRef ||
+			voucher.AmountMinor != -123456 || voucher.Currency != dkk || voucher.VATStated {
+			t.Errorf("negative total %q yielded evidence %+v, matched %t", amount, voucher, matched)
+		}
+	}
+}
+
 func TestReceiptTemplateReadsTheStatedVAT(t *testing.T) {
 	t.Parallel()
 

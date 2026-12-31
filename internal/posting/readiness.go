@@ -52,8 +52,8 @@ type Voucher struct {
 	// VATMinor is the VAT printed on the receipt. It counts only when VATStated is set.
 	VATMinor  int64
 	VATStated bool
-	// Held marks a document that mentions a refund or lacks its VAT. It is never booked, but it
-	// still conflicts with other documents about the same purchase.
+	// Held marks a document with a negative total, refund wording or unreadable VAT. It stays
+	// available for review and can conflict with other documents about the same purchase.
 	Held bool
 }
 
@@ -228,15 +228,16 @@ func CouldHideBankLine(
 	return apart <= max(unread.paymentDelay(), known.paymentDelay())+dayLength
 }
 
-// CouldShareBankLine detects overlapping card receipt windows before selecting any candidate.
-// A foreign-currency amount only becomes comparable after Numina confirms the draft's rate.
+// CouldShareBankLine detects overlapping card receipt windows for positive totals. A
+// foreign-currency amount only becomes comparable after Numina confirms the draft's rate.
 func CouldShareBankLine(
 	first Voucher,
 	left SupplierPolicy,
 	second Voucher,
 	right SupplierPolicy,
 ) bool {
-	if (!left.AllowCardMatch && !right.AllowCardMatch) ||
+	if min(first.AmountMinor, second.AmountMinor) <= 0 ||
+		(!left.AllowCardMatch && !right.AllowCardMatch) ||
 		left.BankAccountID != right.BankAccountID || left.Counterparty != right.Counterparty {
 		return false
 	}
