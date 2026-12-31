@@ -209,8 +209,8 @@ posting, and the known supplier's accounting treatment. This synthetic example s
         "recipient": "(?m)^Bill to: Test Company$",
         "reference": "(?m)^Reference: ([A-Z0-9-]+)$",
         "issuedDate": "(?m)^Issued: ([0-9-]+)$",
-        "grossAmount": "(?m)^Total paid: ([0-9.]+) [A-Z]{3}$",
-        "currency": "(?m)^Total paid: [0-9.]+ ([A-Z]{3})$",
+        "grossAmount": "(?m)^Total paid: (-?[0-9.]+) [A-Z]{3}$",
+        "currency": "(?m)^Total paid: -?[0-9.]+ ([A-Z]{3})$",
         "dateLayout": "2006-01-02"
       }
     }
@@ -223,11 +223,16 @@ For a supplier that charges Danish VAT, add `vatAmount` to `receipt`, for exampl
 and it matches the approved rate. A layout can also read the VAT line of a reverse-charge or zero-rate
 supplier. A draft whose receipt then shows charged VAT stays available for review.
 
-A document that mentions a refund or credit note is never booked. When it uses the approved receipt
-layout, it also holds the receipt with the same reference. If a supplier prints refund terms on every
-receipt, name that exact text in `refundSmallPrint`, for example `"Payments cannot be refunded."`.
-It is plain text, and line breaks count as spaces. With `allowCardMatch`, a held document also holds
-matching receipts from the days around it.
+A document that mentions a refund or has a negative total stays in the receipt folder for review.
+It also holds the same supplier's receipt with the same purchase reference, even if both are in one
+email. To recognize a negative total, `grossAmount` must capture the leading `-` and `currency` must
+match the line when the sign is present. If an identified credit note has incomplete purchase facts,
+the mail counts as unread and any unambiguous purchase reference still holds the matching receipt.
+
+If a supplier prints refund terms on every receipt, name that exact text in `refundSmallPrint`, for
+example `"Payments cannot be refunded."`. It is plain text, and line breaks count as spaces. With
+`allowCardMatch`, a held document with a positive total can also hold nearby receipts that could match
+the same bank line.
 
 A run with a posting policy reads only the receipt folder. Install the chart a second time with
 `posting.mode=disabled` to keep collecting invoices from your other suppliers.

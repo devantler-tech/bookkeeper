@@ -259,6 +259,11 @@ func (scan *purchaseScan) examineAttachments(
 			scan.add(message, part, evidence, profile.Policy)
 		case errors.Is(err, posting.ErrReceiptUnreadable):
 			found.unreadable = true
+
+			if evidence.PaymentRef != "" {
+				// A credit note with a verified purchase reference can still hold its receipt.
+				scan.add(message, part, evidence, profile.Policy)
+			}
 		case errors.Is(err, posting.ErrReceiptLayout):
 			found.otherLayout = true
 		default:
@@ -314,7 +319,7 @@ func readReceipt(
 
 	evidence, err := template.ReadPDF(ctx, data)
 	if err != nil {
-		return unread, fmt.Errorf("read supplier receipt: %w", err)
+		return evidence, fmt.Errorf("read supplier receipt: %w", err)
 	}
 
 	return evidence, nil
