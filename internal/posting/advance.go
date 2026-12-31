@@ -48,10 +48,9 @@ func Advance(
 	}
 
 	action := NextAction(current)
-	_, _, confirmed := confirmedBookedPayment(current)
 
 	switch {
-	case confirmed:
+	case BookingConfirmed(current):
 		return AlreadyPosted, nil
 	case action == Attach:
 		return attachThenBook(ctx, ledger, current)
@@ -60,6 +59,13 @@ func Advance(
 	default:
 		return Deferred, nil
 	}
+}
+
+// BookingConfirmed reports whether the booked payment already holds the exact voucher.
+func BookingConfirmed(current Candidate) bool {
+	_, _, confirmed := confirmedBookedPayment(current)
+
+	return confirmed
 }
 
 func attachThenBook(ctx context.Context, ledger Ledger, before Candidate) (Outcome, error) {

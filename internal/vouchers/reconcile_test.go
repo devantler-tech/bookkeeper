@@ -432,6 +432,121 @@ func TestReconcileKeepsMailReceivedBeforeTheCutoffOutOfNumina(t *testing.T) {
 	}
 }
 
+type windowPreview struct {
+	issuedOffset int
+	mailOffset   time.Duration
+	conflicting  bool
+	repeated     bool
+	unverified   bool
+	ready        bool
+	booked       bool
+	want         vouchers.PostingSummary
+	uploads      int
+}
+
+func TestReconcilePreviewReviewsUnresolvedVouchersBeforeTheyAgeOut(t *testing.T) {
+	t.Parallel()
+
+	const day = 24 * time.Hour
+
+	var pending, ambiguous, unread, ready windowPreview
+
+	pending.uploads = 1
+	pending.want.Mails, pending.want.Pending, pending.want.PendingReview = 1, 1, 1
+
+	youngerMail := pending
+	youngerMail.mailOffset = day
+	olderMail := pending
+	olderMail.issuedOffset, olderMail.mailOffset = 1, day-time.Nanosecond
+	youngerPending := youngerMail
+	youngerPending.issuedOffset, youngerPending.want.PendingReview = 1, 0
+	repeated := youngerPending
+	repeated.mailOffset, repeated.repeated, repeated.want.Mails = 0, true, 2
+
+	ambiguous.conflicting = true
+	ambiguous.want.Mails, ambiguous.want.Ambiguous, ambiguous.want.AmbiguousReview = 2, 2, 2
+
+	unread.unverified = true
+	unread.want.Mails, unread.want.Unread, unread.want.UnreadReview = 1, 1, 1
+	youngerUnread := unread
+	youngerUnread.mailOffset, youngerUnread.want.UnreadReview = day, 0
+	overlapUnread := youngerUnread
+	overlapUnread.mailOffset, overlapUnread.want.Unread = -time.Nanosecond, 0
+
+	ready.ready, ready.uploads = true, 1
+	ready.want.Mails, ready.want.Eligible = 1, 1
+	booked := ready
+	booked.booked, booked.want.Eligible, booked.want.AlreadyPosted = true, 0, 1
+
+	for name, test := range map[string]windowPreview{
+		"unmatched at the cutoff":                      pending,
+		"younger mail with an older receipt":           youngerMail,
+		"older mail with a younger receipt":            olderMail,
+		"younger unmatched voucher":                    youngerPending,
+		"younger copy keeps the voucher in the window": repeated,
+		"ambiguous documents":                          ambiguous,
+		"unread receipt":                               unread,
+		"younger unread receipt":                       youngerUnread,
+		"unread receipt in the overlap only":           overlapUnread,
+		"ready at the cutoff":                          ready,
+		"confirmed booking at the cutoff":              booked,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkWindowPreview(t, test)
+		})
+	}
+}
+
+func checkWindowPreview(t *testing.T, test windowPreview) {
+	t.Helper()
+
+	cutoff := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	box, options := postingMailFixture()
+	options.Since, options.ReviewBefore = cutoff, cutoff.AddDate(0, 0, 1)
+	box.messages = nil
+	box.unverified = test.unverified
+	issued := cutoff.AddDate(0, 0, test.issuedOffset).Format(time.DateOnly)
+	box.addDocument("original", receiptPDFForDateAndReference(issued, syntheticRef, ""))
+	box.messages[0].ReceivedAt = cutoff.Add(test.mailOffset)
+
+	if test.conflicting {
+		box.addDocument(
+			"conflict",
+			receiptPDFForDateAndReference(issued, syntheticRef, " another document"),
+		)
+	}
+
+	if test.repeated {
+		box.addDocument("copy", box.blobs["original"])
+		box.messages[1].ReceivedAt = options.ReviewBefore
+	}
+
+	existingWrites := 0
+	if test.booked {
+		existingWrites = 1
+	}
+
+	ledger := &postingLedger{
+		bankAvailable: test.ready,
+		linked:        existingWrites,
+		booked:        existingWrites,
+	}
+	inbox := newInbox()
+	sources := []vouchers.PostingSource{testPostingSource(t)}
+
+	got, err := vouchers.Reconcile(t.Context(), box, inbox, ledger, options, sources, false)
+	wantReview := test.want.PendingReview+test.want.AmbiguousReview+test.want.UnreadReview > 0
+
+	if got != test.want || len(inbox.uploads) != test.uploads ||
+		errors.Is(err, vouchers.ErrWindowReview) != wantReview || (!wantReview && err != nil) {
+		t.Fatalf("preview = %+v, uploads %d, error %v; want %+v, uploads %d, review %t",
+			got, len(inbox.uploads), err, test.want, test.uploads, wantReview)
+	}
+
+	checkReconcileCounts(t, got.Posted, ledger, 0, existingWrites)
+}
+
 type supplierScenario struct {
 	name         string
 	pdfNote      string
@@ -553,10 +668,11 @@ func postingMailFixture() (*postingBox, vouchers.Options) {
 	box.addDocument("original", receiptPDF(""))
 
 	return box, vouchers.Options{
-		Folder:    boxName,
-		Since:     firstDay(),
-		Limit:     10,
-		ScanSince: time.Time{},
+		Folder:       boxName,
+		Since:        firstDay(),
+		Limit:        10,
+		ScanSince:    time.Time{},
+		ReviewBefore: time.Time{},
 	}
 }
 
