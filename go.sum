@@ -1,5 +1,5 @@
-github.com/emersion/go-msgauth v0.7.1 h1:8pWH3YzebOFVZbBcPLBimyAS2ygBoRFiDKzm9rrANto=
-github.com/emersion/go-msgauth v0.7.1/go.mod h1:9vHeiBKZywph9DZEVdXYAFrustFrmPZ+fWdlbnGT4hc=
+github.com/emersion/go-msgauth v0.7.2 h1:yywHi5mtCj+zf9v9lBbnxqkPkEZzsFxHL/aY6Q+k9QI=
+github.com/emersion/go-msgauth v0.7.2/go.mod h1:eYO6yuggcKLFL/WoUr2dGzMn3n9HK8ubvAAJk7TLPdc=
 github.com/giraffesyo/pdf v0.10.0 h1:eODFiTmaK80PqBnoMLYA8bFbUILS2g8X3sq7c5jmrqE=
 github.com/giraffesyo/pdf v0.10.0/go.mod h1:D4dPdjxKzJNNKRhgtVEYGezUnXCRHw9fmDtG0mSSd80=
 golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
