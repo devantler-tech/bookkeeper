@@ -31,6 +31,16 @@ func pdfData() []byte {
 }
 
 // firstDay is the first day of the books the tests read from.
+func testCollectionOptions(folder string, limit int) vouchers.Options {
+	return vouchers.Options{
+		Folder:       folder,
+		Limit:        limit,
+		Since:        firstDay(),
+		ScanSince:    time.Time{},
+		ReviewBefore: time.Time{},
+	}
+}
+
 func firstDay() time.Time {
 	return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 }
@@ -161,7 +171,7 @@ func collect(
 ) (vouchers.Summary, string) {
 	t.Helper()
 
-	opt := vouchers.Options{Folder: folder, Limit: 100, Since: firstDay(), ScanSince: time.Time{}}
+	opt := testCollectionOptions(folder, 100)
 
 	return collectWith(t, box, inbox, opt)
 }
@@ -316,7 +326,7 @@ func TestNewerInvoiceIsReachedPastMoreThanLimitOtherMails(t *testing.T) {
 	})...)
 	box.blobs["news"], box.blobs["b1"] = pdf, pdf
 	inbox := newInbox()
-	opt := vouchers.Options{Folder: "", Limit: limit, Since: firstDay(), ScanSince: time.Time{}}
+	opt := testCollectionOptions("", limit)
 
 	// The first run fills its window with other mail; the second must still reach the invoice.
 	first, _ := collectWith(t, box, inbox, opt)
@@ -450,7 +460,7 @@ func TestNamedFolder(t *testing.T) {
 		context.Background(),
 		box,
 		newInbox(),
-		vouchers.Options{Folder: "Missing", Limit: 1, Since: firstDay(), ScanSince: time.Time{}},
+		testCollectionOptions("Missing", 1),
 		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	)
 	if err == nil {
@@ -474,7 +484,7 @@ func TestAmbiguousFolderStopsTheRun(t *testing.T) {
 		context.Background(),
 		box,
 		inbox,
-		vouchers.Options{Folder: bilagFolder, Limit: 1, Since: firstDay(), ScanSince: time.Time{}},
+		testCollectionOptions(bilagFolder, 1),
 		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	)
 	if err == nil || box.queriedIn != "" || len(inbox.uploads) != 0 {

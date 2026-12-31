@@ -21,6 +21,7 @@ import (
 
 const (
 	testMailCapability = "urn:ietf:params:jmap:mail"
+	testBlobID         = "blobId"
 	testReadOnly       = "isReadOnly"
 	testName           = "name"
 	testUploadScope    = "documents:write"
@@ -78,10 +79,10 @@ func jmapResult(method string, moved *[]string) map[string]any {
 				"subject": "Invoice 42",
 				"attachments": []any{
 					map[string]any{
-						"blobId": "b",
-						"type":   "application/pdf",
-						testName: "invoice.pdf",
-						"size":   12,
+						testBlobID: "b",
+						"type":     "application/pdf",
+						testName:   "invoice.pdf",
+						"size":     12,
 					},
 				},
 			},
@@ -395,16 +396,7 @@ func TestPostingOnlyScansTheReadOnlySharedReceiptFolder(t *testing.T) {
 				time.Time{},
 			)
 
-			var out bytes.Buffer
-
-			status := run(
-				t.Context(),
-				args(srv.URL, srv.URL, secret(t, "fixture-mail"), secret(t, "fixture-upload"),
-					"--posting-policy-file", secret(t, testPostingPolicy(company)),
-					"--numina-ledger-token-file", secret(t, "fixture-ledger")),
-				&out,
-				srv.Client(),
-			)
+			status, output := runPostingFixture(t, srv, company)
 			if (status == 0) != (test.wantScans > 0) || scans.Load() != test.wantScans ||
 				unplanned.Load() != 0 {
 				t.Fatalf(
@@ -412,7 +404,7 @@ func TestPostingOnlyScansTheReadOnlySharedReceiptFolder(t *testing.T) {
 					status,
 					scans.Load(),
 					unplanned.Load(),
-					out.String(),
+					output,
 				)
 			}
 		})
@@ -429,6 +421,31 @@ func TestPostingReportsAnUnreadReceiptBeforeTheWindowAdvances(t *testing.T) {
 	received := time.Now().UTC().Truncate(utcDay).AddDate(0, 0, -lookbackDays)
 	srv := testPostingServer(t, company, true, false, &scans, &unplanned, received)
 
+	status, output := runPostingFixture(t, srv, company)
+	if status != 1 || scans.Load() != 1 || unplanned.Load() != 0 {
+		t.Fatalf(
+			"exit %d, scans %d, unplanned requests %d: %s",
+			status,
+			scans.Load(),
+			unplanned.Load(),
+			output,
+		)
+	}
+
+	if !strings.Contains(output, "voucher review required before the rolling window advances") ||
+		!strings.Contains(output, `"mailsWithUnreadReceiptsNearWindowEnd":1`) {
+		t.Fatalf("expected the aggregate review reason and count: %s", output)
+	}
+
+	if strings.Contains(output, "receipt-fixture.pdf") ||
+		strings.Contains(output, "billing@supplier.example") {
+		t.Fatalf("review output includes message details: %s", output)
+	}
+}
+
+func runPostingFixture(t *testing.T, srv *httptest.Server, company string) (int, string) {
+	t.Helper()
+
 	var out bytes.Buffer
 
 	status := run(
@@ -439,24 +456,8 @@ func TestPostingReportsAnUnreadReceiptBeforeTheWindowAdvances(t *testing.T) {
 		&out,
 		srv.Client(),
 	)
-	if status != 1 || scans.Load() != 1 || unplanned.Load() != 0 {
-		t.Fatalf(
-			"exit %d, scans %d, unplanned requests %d: %s",
-			status,
-			scans.Load(),
-			unplanned.Load(),
-			out.String(),
-		)
-	}
 
-	output := out.String()
-	if !strings.Contains(output, "voucher review required before the rolling window advances") ||
-		!strings.Contains(output, `"mailsWithUnreadReceiptsNearWindowEnd":1`) {
-		t.Fatalf("expected the aggregate review reason and count: %s", output)
-	}
-	if strings.Contains(output, "receipt-fixture.pdf") || strings.Contains(output, "billing@supplier.example") {
-		t.Fatalf("review output includes message details: %s", output)
-	}
+	return status, out.String()
 }
 
 func testPostingServer(
@@ -552,15 +553,21 @@ func testSharedMailbox(
 	case "Email/get":
 		if received.IsZero() {
 			unplanned.Add(1)
+
 			break
 		}
 
 		result["list"] = []any{map[string]any{
-			"id": "mail-fixture", "blobId": "raw-fixture", "receivedAt": received,
+			"id": "mail-fixture", testBlobID: "raw-fixture", "receivedAt": received,
 			"from": []map[string]string{{"email": "billing@supplier.example"}},
-			"attachments": []any{map[string]any{
-				"blobId": "pdf-fixture", "name": "receipt-fixture.pdf", "type": "application/pdf", "size": 20,
-			}},
+			"attachments": []any{
+				map[string]any{
+					testBlobID: "pdf-fixture",
+					testName:   "receipt-fixture.pdf",
+					"type":     "application/pdf",
+					"size":     20,
+				},
+			},
 		}}
 	default:
 		unplanned.Add(1)

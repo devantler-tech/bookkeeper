@@ -328,7 +328,8 @@ func (scan *purchaseScan) add(
 ) {
 	var received time.Time
 
-	if !message.ReceivedAt.Before(scan.since) && evidence.Date >= scan.since.UTC().Format(time.DateOnly) {
+	if !message.ReceivedAt.Before(scan.since) &&
+		evidence.Date >= scan.since.UTC().Format(time.DateOnly) {
 		received = message.ReceivedAt
 	}
 
@@ -423,7 +424,15 @@ func reconcilePurchases(
 			continue
 		}
 
-		unresolved, err := reconcilePurchase(ctx, box, inbox, ledger, candidate, allowPosting, &summary)
+		unresolved, err := reconcilePurchase(
+			ctx,
+			box,
+			inbox,
+			ledger,
+			candidate,
+			allowPosting,
+			&summary,
+		)
 		if errors.Is(err, numina.ErrDraftRevisionUnavailable) {
 			// Report the missing write precondition after processing the other vouchers.
 			summary.Pending++
@@ -495,13 +504,17 @@ func reconcilePurchase(
 		summary.Posted++
 	case posting.Attached:
 		summary.Attached++
+
+		return true, nil
 	case posting.AlreadyPosted:
 		summary.AlreadyPosted++
 	case posting.Deferred:
 		summary.Pending++
+
+		return true, nil
 	}
 
-	return outcome == posting.Deferred || outcome == posting.Attached, nil
+	return false, nil
 }
 
 func previewPurchase(

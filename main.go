@@ -329,11 +329,11 @@ func collectVouchers(
 	}
 
 	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
-	opt := vouchers.Options{
-		Folder: opts.folder, Limit: opts.limit, Since: opts.since, ScanSince: time.Time{},
-	}
 
-	sum, err := vouchers.Collect(ctx, box, inbox, opt, log)
+	sum, err := vouchers.Collect(ctx, box, inbox, vouchers.Options{
+		Folder: opts.folder, Limit: opts.limit, Since: opts.since,
+		ScanSince: time.Time{}, ReviewBefore: time.Time{},
+	}, log)
 	if err != nil {
 		log.Error("run stopped", "error", err.Error(), "summary", sum)
 

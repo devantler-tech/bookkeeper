@@ -433,7 +433,6 @@ func TestReconcileKeepsMailReceivedBeforeTheCutoffOutOfNumina(t *testing.T) {
 }
 
 type windowPreview struct {
-	name         string
 	issuedOffset int
 	mailOffset   time.Duration
 	conflicting  bool
@@ -450,53 +449,49 @@ func TestReconcilePreviewReviewsUnresolvedVouchersBeforeTheyAgeOut(t *testing.T)
 
 	const day = 24 * time.Hour
 
-	for _, test := range []windowPreview{
-		{
-			name: "unmatched at the cutoff", uploads: 1,
-			want: vouchers.PostingSummary{Mails: 1, Pending: 1, PendingReview: 1},
-		},
-		{
-			name: "younger mail with an older receipt", mailOffset: day, uploads: 1,
-			want: vouchers.PostingSummary{Mails: 1, Pending: 1, PendingReview: 1},
-		},
-		{
-			name: "older mail with a younger receipt", issuedOffset: 1, mailOffset: day - time.Nanosecond, uploads: 1,
-			want: vouchers.PostingSummary{Mails: 1, Pending: 1, PendingReview: 1},
-		},
-		{
-			name: "younger unmatched voucher", issuedOffset: 1, mailOffset: day, uploads: 1,
-			want: vouchers.PostingSummary{Mails: 1, Pending: 1},
-		},
-		{
-			name: "younger copy keeps the voucher in the window", issuedOffset: 1, repeated: true, uploads: 1,
-			want: vouchers.PostingSummary{Mails: 2, Pending: 1},
-		},
-		{
-			name: "ambiguous documents", conflicting: true,
-			want: vouchers.PostingSummary{Mails: 2, Ambiguous: 2, AmbiguousReview: 2},
-		},
-		{
-			name: "unread receipt", unverified: true,
-			want: vouchers.PostingSummary{Mails: 1, Unread: 1, UnreadReview: 1},
-		},
-		{
-			name: "younger unread receipt", unverified: true, mailOffset: day,
-			want: vouchers.PostingSummary{Mails: 1, Unread: 1},
-		},
-		{
-			name: "unread receipt in the overlap only", unverified: true, mailOffset: -time.Nanosecond,
-			want: vouchers.PostingSummary{Mails: 1},
-		},
-		{
-			name: "ready at the cutoff", ready: true, uploads: 1,
-			want: vouchers.PostingSummary{Mails: 1, Eligible: 1},
-		},
-		{
-			name: "confirmed booking at the cutoff", ready: true, booked: true, uploads: 1,
-			want: vouchers.PostingSummary{Mails: 1, AlreadyPosted: 1},
-		},
+	var pending, ambiguous, unread, ready windowPreview
+
+	pending.uploads = 1
+	pending.want.Mails, pending.want.Pending, pending.want.PendingReview = 1, 1, 1
+
+	youngerMail := pending
+	youngerMail.mailOffset = day
+	olderMail := pending
+	olderMail.issuedOffset, olderMail.mailOffset = 1, day-time.Nanosecond
+	youngerPending := youngerMail
+	youngerPending.issuedOffset, youngerPending.want.PendingReview = 1, 0
+	repeated := youngerPending
+	repeated.mailOffset, repeated.repeated, repeated.want.Mails = 0, true, 2
+
+	ambiguous.conflicting = true
+	ambiguous.want.Mails, ambiguous.want.Ambiguous, ambiguous.want.AmbiguousReview = 2, 2, 2
+
+	unread.unverified = true
+	unread.want.Mails, unread.want.Unread, unread.want.UnreadReview = 1, 1, 1
+	youngerUnread := unread
+	youngerUnread.mailOffset, youngerUnread.want.UnreadReview = day, 0
+	overlapUnread := youngerUnread
+	overlapUnread.mailOffset, overlapUnread.want.Unread = -time.Nanosecond, 0
+
+	ready.ready, ready.uploads = true, 1
+	ready.want.Mails, ready.want.Eligible = 1, 1
+	booked := ready
+	booked.booked, booked.want.Eligible, booked.want.AlreadyPosted = true, 0, 1
+
+	for name, test := range map[string]windowPreview{
+		"unmatched at the cutoff":                      pending,
+		"younger mail with an older receipt":           youngerMail,
+		"older mail with a younger receipt":            olderMail,
+		"younger unmatched voucher":                    youngerPending,
+		"younger copy keeps the voucher in the window": repeated,
+		"ambiguous documents":                          ambiguous,
+		"unread receipt":                               unread,
+		"younger unread receipt":                       youngerUnread,
+		"unread receipt in the overlap only":           overlapUnread,
+		"ready at the cutoff":                          ready,
+		"confirmed booking at the cutoff":              booked,
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			checkWindowPreview(t, test)
 		})
@@ -516,7 +511,10 @@ func checkWindowPreview(t *testing.T, test windowPreview) {
 	box.messages[0].ReceivedAt = cutoff.Add(test.mailOffset)
 
 	if test.conflicting {
-		box.addDocument("conflict", receiptPDFForDateAndReference(issued, syntheticRef, " another document"))
+		box.addDocument(
+			"conflict",
+			receiptPDFForDateAndReference(issued, syntheticRef, " another document"),
+		)
 	}
 
 	if test.repeated {
@@ -529,7 +527,11 @@ func checkWindowPreview(t *testing.T, test windowPreview) {
 		existingWrites = 1
 	}
 
-	ledger := &postingLedger{bankAvailable: test.ready, linked: existingWrites, booked: existingWrites}
+	ledger := &postingLedger{
+		bankAvailable: test.ready,
+		linked:        existingWrites,
+		booked:        existingWrites,
+	}
 	inbox := newInbox()
 	sources := []vouchers.PostingSource{testPostingSource(t)}
 
@@ -666,10 +668,11 @@ func postingMailFixture() (*postingBox, vouchers.Options) {
 	box.addDocument("original", receiptPDF(""))
 
 	return box, vouchers.Options{
-		Folder:    boxName,
-		Since:     firstDay(),
-		Limit:     10,
-		ScanSince: time.Time{},
+		Folder:       boxName,
+		Since:        firstDay(),
+		Limit:        10,
+		ScanSince:    time.Time{},
+		ReviewBefore: time.Time{},
 	}
 }
 

@@ -47,14 +47,14 @@ func Advance(
 		return Deferred, fmt.Errorf("read Numina records: %w", err)
 	}
 
-	if BookingConfirmed(current) {
-		return AlreadyPosted, nil
-	}
+	action := NextAction(current)
 
-	switch NextAction(current) {
-	case Attach:
+	switch {
+	case BookingConfirmed(current):
+		return AlreadyPosted, nil
+	case action == Attach:
 		return attachThenBook(ctx, ledger, current)
-	case Book:
+	case action == Book:
 		return bookAndConfirm(ctx, ledger, current)
 	default:
 		return Deferred, nil
