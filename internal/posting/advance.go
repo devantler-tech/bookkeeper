@@ -47,19 +47,25 @@ func Advance(
 		return Deferred, fmt.Errorf("read Numina records: %w", err)
 	}
 
-	action := NextAction(current)
-	_, _, confirmed := confirmedBookedPayment(current)
-
-	switch {
-	case confirmed:
+	if BookingConfirmed(current) {
 		return AlreadyPosted, nil
-	case action == Attach:
+	}
+
+	switch NextAction(current) {
+	case Attach:
 		return attachThenBook(ctx, ledger, current)
-	case action == Book:
+	case Book:
 		return bookAndConfirm(ctx, ledger, current)
 	default:
 		return Deferred, nil
 	}
+}
+
+// BookingConfirmed reports whether the booked payment already holds the exact voucher.
+func BookingConfirmed(current Candidate) bool {
+	_, _, confirmed := confirmedBookedPayment(current)
+
+	return confirmed
 }
 
 func attachThenBook(ctx context.Context, ledger Ledger, before Candidate) (Outcome, error) {

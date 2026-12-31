@@ -317,7 +317,7 @@ func TestPostingUsesTheExplicitSinceDay(t *testing.T) {
 
 	var scans, unplanned atomic.Int32
 
-	service := testPostingServer(t, company, true, false, &scans, &unplanned)
+	service := testPostingServer(t, company, true, false, &scans, &unplanned, time.Time{})
 	since := time.Now().UTC().Truncate(utcDay).AddDate(0, 0, -1)
 
 	var opts options
@@ -392,6 +392,7 @@ func TestPostingOnlyScansTheReadOnlySharedReceiptFolder(t *testing.T) {
 				test.secondFolder,
 				&scans,
 				&unplanned,
+				time.Time{},
 			)
 
 			var out bytes.Buffer
@@ -418,11 +419,52 @@ func TestPostingOnlyScansTheReadOnlySharedReceiptFolder(t *testing.T) {
 	}
 }
 
+func TestPostingReportsAnUnreadReceiptBeforeTheWindowAdvances(t *testing.T) {
+	t.Parallel()
+
+	const company = "00000000-0000-4000-8000-000000000101"
+
+	var scans, unplanned atomic.Int32
+
+	received := time.Now().UTC().Truncate(utcDay).AddDate(0, 0, -lookbackDays)
+	srv := testPostingServer(t, company, true, false, &scans, &unplanned, received)
+
+	var out bytes.Buffer
+
+	status := run(
+		t.Context(),
+		args(srv.URL, srv.URL, secret(t, "fixture-mail"), secret(t, "fixture-upload"),
+			"--posting-policy-file", secret(t, testPostingPolicy(company)),
+			"--numina-ledger-token-file", secret(t, "fixture-ledger")),
+		&out,
+		srv.Client(),
+	)
+	if status != 1 || scans.Load() != 1 || unplanned.Load() != 0 {
+		t.Fatalf(
+			"exit %d, scans %d, unplanned requests %d: %s",
+			status,
+			scans.Load(),
+			unplanned.Load(),
+			out.String(),
+		)
+	}
+
+	output := out.String()
+	if !strings.Contains(output, "voucher review required before the rolling window advances") ||
+		!strings.Contains(output, `"mailsWithUnreadReceiptsNearWindowEnd":1`) {
+		t.Fatalf("expected the aggregate review reason and count: %s", output)
+	}
+	if strings.Contains(output, "receipt-fixture.pdf") || strings.Contains(output, "billing@supplier.example") {
+		t.Fatalf("review output includes message details: %s", output)
+	}
+}
+
 func testPostingServer(
 	t *testing.T,
 	company string,
 	readOnly, secondFolder bool,
 	scans, unplanned *atomic.Int32,
+	received time.Time,
 ) *httptest.Server {
 	t.Helper()
 
@@ -460,7 +502,14 @@ func testPostingServer(
 					},
 				})
 			case "POST /jmap":
-				testSharedMailbox(writer, req, folders, scans, unplanned)
+				testSharedMailbox(writer, req, folders, scans, unplanned, received)
+			case "GET /dl/shared-owner/raw-fixture/message.eml":
+				if !received.IsZero() {
+					_, _ = io.WriteString(writer, "unsigned fixture")
+				} else {
+					unplanned.Add(1)
+					writer.WriteHeader(http.StatusBadRequest)
+				}
 			default:
 				unplanned.Add(1)
 				writer.WriteHeader(http.StatusBadRequest)
@@ -477,6 +526,7 @@ func testSharedMailbox(
 	req *http.Request,
 	folders []any,
 	scans, unplanned *atomic.Int32,
+	received time.Time,
 ) {
 	method, call := jmaptest.Call(req)
 	if call["accountId"] != "shared-owner" {
@@ -496,6 +546,22 @@ func testSharedMailbox(
 		scans.Add(1)
 
 		result["total"], result["ids"] = 0, []string{}
+		if !received.IsZero() {
+			result["total"], result["ids"] = 1, []string{"mail-fixture"}
+		}
+	case "Email/get":
+		if received.IsZero() {
+			unplanned.Add(1)
+			break
+		}
+
+		result["list"] = []any{map[string]any{
+			"id": "mail-fixture", "blobId": "raw-fixture", "receivedAt": received,
+			"from": []map[string]string{{"email": "billing@supplier.example"}},
+			"attachments": []any{map[string]any{
+				"blobId": "pdf-fixture", "name": "receipt-fixture.pdf", "type": "application/pdf", "size": 20,
+			}},
+		}}
 	default:
 		unplanned.Add(1)
 	}

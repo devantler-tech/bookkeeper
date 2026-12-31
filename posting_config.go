@@ -253,6 +253,8 @@ func (p policyFile) prepare(
 
 	opts = vouchers.Options{
 		Folder: p.TrustedFolder, Since: eligible, ScanSince: start, Limit: limit,
+		// Tomorrow's rolling cutoff makes this the final eligible UTC day for older vouchers.
+		ReviewBefore: recent.AddDate(0, 0, 1),
 	}
 	sources := make([]vouchers.PostingSource, 0, len(p.Suppliers))
 

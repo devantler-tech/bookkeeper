@@ -268,6 +268,11 @@ receipts for up to 35 days, giving drafts time to become ready. It also checks o
 receipts for conflicts. Ambiguous matches remain available for review. Conflicting documents,
 scanned PDFs and unsupported layouts remain in the receipt folder.
 
+On the last eligible UTC day, preview and apply runs exit unsuccessfully if a voucher still
+awaits reconciliation, has an ambiguous match, or cannot be read. The summary counts each of
+these separately without revealing receipt details. For a readable voucher, either the receipt
+date or the email arrival date can put it on the last eligible day.
+
 A receipt that cannot be read, or whose signature cannot be verified, may belong to the same card
 payment as one that can. With
 `allowCardMatch`, Bookkeeper then holds the supplier's receipts from the days around it, and

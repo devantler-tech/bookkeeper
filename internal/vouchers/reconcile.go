@@ -21,6 +21,8 @@ var (
 		"posting requires a named receipt folder, start date and unique supplier rules",
 	)
 	errVoucherChanged = errors.New("voucher changed after it was examined")
+	// ErrWindowReview reports unresolved vouchers on their final eligible day.
+	ErrWindowReview = errors.New("voucher review required before the rolling window advances")
 )
 
 // PostingSource is the approved sender, document format and ledger policy for one supplier.
@@ -51,14 +53,17 @@ type PostingMailbox interface {
 
 // PostingSummary contains counts only. Unread or conflicting files remain available for review.
 type PostingSummary struct {
-	Mails         int `json:"mailsExamined"`
-	Unread        int `json:"mailsWithUnreadReceipts"`
-	Pending       int `json:"vouchersPending"`
-	Ambiguous     int `json:"vouchersAmbiguous"`
-	Eligible      int `json:"vouchersEligible"`
-	Attached      int `json:"vouchersAttachedAwaitingApproval"`
-	Posted        int `json:"vouchersPosted"`
-	AlreadyPosted int `json:"vouchersAlreadyPosted"`
+	Mails           int `json:"mailsExamined"`
+	Unread          int `json:"mailsWithUnreadReceipts"`
+	Pending         int `json:"vouchersPending"`
+	Ambiguous       int `json:"vouchersAmbiguous"`
+	Eligible        int `json:"vouchersEligible"`
+	Attached        int `json:"vouchersAttachedAwaitingApproval"`
+	Posted          int `json:"vouchersPosted"`
+	AlreadyPosted   int `json:"vouchersAlreadyPosted"`
+	PendingReview   int `json:"vouchersAwaitingReconciliationNearWindowEnd"`
+	AmbiguousReview int `json:"vouchersAmbiguousNearWindowEnd"`
+	UnreadReview    int `json:"mailsWithUnreadReceiptsNearWindowEnd"`
 }
 
 type purchaseKey struct {
@@ -69,9 +74,14 @@ type purchaseKey struct {
 type purchase struct {
 	purchaseKey
 
-	part        mail.Part
-	eligible    bool
-	conflicting bool
+	part               mail.Part
+	eligibleReceivedAt time.Time // the latest eligible copy keeps a repeated voucher in the window
+	conflicting        bool
+}
+
+func (candidate purchase) nearWindowEnd(cutoff time.Time) bool {
+	return !cutoff.IsZero() && (candidate.eligibleReceivedAt.Before(cutoff) ||
+		candidate.evidence.Date < cutoff.UTC().Format(time.DateOnly))
 }
 
 // unreadReceipt is a mail with a PDF whose purchase facts are unknown.
@@ -128,9 +138,16 @@ func Reconcile(
 		return summary, err
 	}
 
-	summary.Unread = scan.holdUnread()
+	scan.holdUnread(&summary, options.ReviewBefore)
 
-	return reconcilePurchases(ctx, box, inbox, ledger, scan.purchases, summary, allowPosting)
+	summary, err = reconcilePurchases(
+		ctx, box, inbox, ledger, scan.purchases, options.ReviewBefore, summary, allowPosting,
+	)
+	if summary.PendingReview > 0 || summary.AmbiguousReview > 0 || summary.UnreadReview > 0 {
+		return summary, errors.Join(err, ErrWindowReview)
+	}
+
+	return summary, err
 }
 
 func sourceBySender(sources []PostingSource) (map[string]PostingSource, error) {
@@ -309,36 +326,41 @@ func (scan *purchaseScan) add(
 	evidence posting.Voucher,
 	policy posting.SupplierPolicy,
 ) {
-	eligible := !message.ReceivedAt.Before(scan.since) &&
-		evidence.Date >= scan.since.UTC().Format(time.DateOnly)
+	var received time.Time
+
+	if !message.ReceivedAt.Before(scan.since) && evidence.Date >= scan.since.UTC().Format(time.DateOnly) {
+		received = message.ReceivedAt
+	}
 
 	key := purchaseKey{evidence: evidence, policy: policy}
 	if existing, found := scan.purchases[key]; found {
-		// A repeated copy can qualify for posting after an older copy supplied evidence.
-		existing.eligible = existing.eligible || eligible
-		scan.purchases[key] = existing
+		if received.After(existing.eligibleReceivedAt) {
+			existing.eligibleReceivedAt = received
+			scan.purchases[key] = existing
+		}
 
 		return
 	}
 
 	current := purchase{
-		purchaseKey: key,
-		part:        part,
-		eligible:    eligible,
-		conflicting: evidence.Held,
+		purchaseKey:        key,
+		part:               part,
+		eligibleReceivedAt: received,
+		conflicting:        evidence.Held,
 	}
 	markConflicts(scan.purchases, &current)
 	scan.purchases[key] = current
 }
 
 // holdUnread keeps a voucher for review when an unread receipt could belong to the same card
-// payment. It returns how many unread receipts arrived since the start date.
-func (scan *purchaseScan) holdUnread() int {
-	count := 0
-
+// payment and counts unread mail that arrived since the start date.
+func (scan *purchaseScan) holdUnread(summary *PostingSummary, reviewBefore time.Time) {
 	for _, receipt := range scan.unread {
 		if !receipt.received.Before(scan.since) {
-			count++
+			summary.Unread++
+			if !reviewBefore.IsZero() && receipt.received.Before(reviewBefore) {
+				summary.UnreadReview++
+			}
 		}
 
 		for key, known := range scan.purchases {
@@ -350,8 +372,6 @@ func (scan *purchaseScan) holdUnread() int {
 			}
 		}
 	}
-
-	return count
 }
 
 func markConflicts(purchases map[purchaseKey]purchase, current *purchase) {
@@ -383,6 +403,7 @@ func reconcilePurchases(
 	inbox Inbox,
 	ledger posting.Ledger,
 	purchases map[purchaseKey]purchase,
+	reviewBefore time.Time,
 	summary PostingSummary,
 	allowPosting bool,
 ) (PostingSummary, error) {
@@ -391,37 +412,49 @@ func reconcilePurchases(
 	ambiguous := make(map[string]bool)
 
 	for _, candidate := range purchases {
-		if !candidate.eligible {
+		if candidate.eligibleReceivedAt.IsZero() {
 			continue
 		}
 
+		review := candidate.nearWindowEnd(reviewBefore)
 		if candidate.conflicting {
-			digest := candidate.evidence.SHA256
-			if !ambiguous[digest] {
-				summary.Ambiguous++
-				ambiguous[digest] = true
-			}
+			summary.countAmbiguous(ambiguous, candidate.evidence.SHA256, review)
 
 			continue
 		}
 
-		err := reconcilePurchase(ctx, box, inbox, ledger, candidate, allowPosting, &summary)
+		unresolved, err := reconcilePurchase(ctx, box, inbox, ledger, candidate, allowPosting, &summary)
 		if errors.Is(err, numina.ErrDraftRevisionUnavailable) {
 			// Report the missing write precondition after processing the other vouchers.
 			summary.Pending++
 			revisionErr = err
-
-			continue
+			unresolved = true
+		} else if err != nil {
+			return summary, err
 		}
 
-		if err != nil {
-			return summary, err
+		if review && unresolved {
+			summary.PendingReview++
 		}
 	}
 
 	return summary, revisionErr
 }
 
+func (summary *PostingSummary) countAmbiguous(seen map[string]bool, digest string, review bool) {
+	reviewCounted, counted := seen[digest]
+	if !counted {
+		summary.Ambiguous++
+	}
+
+	if review && !reviewCounted {
+		summary.AmbiguousReview++
+	}
+
+	seen[digest] = reviewCounted || review
+}
+
+// reconcilePurchase reports whether the voucher still awaits reconciliation.
 func reconcilePurchase(
 	ctx context.Context,
 	box PostingMailbox,
@@ -430,20 +463,20 @@ func reconcilePurchase(
 	candidate purchase,
 	allowPosting bool,
 	summary *PostingSummary,
-) error {
+) (bool, error) {
 	data, err := box.Download(ctx, candidate.part, MaxBytes)
 	if err != nil {
-		return fmt.Errorf("read exact voucher for upload: %w", err)
+		return false, fmt.Errorf("read exact voucher for upload: %w", err)
 	}
 
 	hash := sha256.Sum256(data)
 	if hex.EncodeToString(hash[:]) != candidate.evidence.SHA256 {
-		return errVoucherChanged
+		return false, errVoucherChanged
 	}
 
 	uploaded, err := inbox.UploadToInbox(ctx, fileName(candidate.part.Name, typePDF), typePDF, data)
 	if err != nil {
-		return fmt.Errorf("identify voucher in Numina: %w", err)
+		return false, fmt.Errorf("identify voucher in Numina: %w", err)
 	}
 
 	candidate.evidence.AttachmentID = uploaded.AttachmentID
@@ -454,7 +487,7 @@ func reconcilePurchase(
 
 	outcome, err := posting.Advance(ctx, ledger, candidate.evidence, candidate.policy)
 	if err != nil {
-		return fmt.Errorf("advance ready voucher: %w", err)
+		return false, fmt.Errorf("advance ready voucher: %w", err)
 	}
 
 	switch outcome {
@@ -468,7 +501,7 @@ func reconcilePurchase(
 		summary.Pending++
 	}
 
-	return nil
+	return outcome == posting.Deferred || outcome == posting.Attached, nil
 }
 
 func previewPurchase(
@@ -476,17 +509,22 @@ func previewPurchase(
 	ledger posting.Ledger,
 	candidate purchase,
 	summary *PostingSummary,
-) error {
+) (bool, error) {
 	current, err := ledger.Current(ctx, candidate.evidence, candidate.policy)
 	if err != nil {
-		return fmt.Errorf("preview voucher: %w", err)
+		return false, fmt.Errorf("preview voucher: %w", err)
 	}
 
-	if posting.ReadyToPost(current) {
+	switch {
+	case posting.BookingConfirmed(current):
+		summary.AlreadyPosted++
+	case posting.ReadyToPost(current):
 		summary.Eligible++
-	} else {
+	default:
 		summary.Pending++
+
+		return true, nil
 	}
 
-	return nil
+	return false, nil
 }
