@@ -16,8 +16,8 @@ flowchart TD
     Mail["Supplier invoice email"] --> Upload["Bookkeeper uploads the attachment"]
     Upload --> Inbox["Voucher in the Numina inbox"]
     Inbox ~~~ Stripe
-    Stripe["Stripe balance movement"] --> Check["Bookkeeper checks the movement"]
-    Check -->|Eligible| Journal["Draft journal entry in Numina"]
+    Stripe["Stripe balance movement"] --> Check["Bookkeeper checks eligibility"]
+    Check --> Journal["Draft journal entry in Numina"]
 ```
 
 Review uploaded vouchers in Numina's inbox. Review and book Stripe drafts in
