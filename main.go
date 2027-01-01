@@ -101,6 +101,7 @@ const collectVouchersCommand = "collect-vouchers"
 
 func run(ctx context.Context, args []string, output io.Writer, httpClient *http.Client) int {
 	log := slog.New(slog.NewJSONHandler(output, nil))
+
 	if len(args) > 0 {
 		switch args[0] {
 		case verifySandbox:

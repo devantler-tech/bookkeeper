@@ -43,7 +43,8 @@ func parseSandboxCheckFlags(args []string, output io.Writer) (sandboxCheckOption
 		return opts, errSandbox
 	}
 
-	if flags.NArg() != 0 || pin == "" || opts.tokenFile == "" || pin.validate(opts.companyID, false) != nil {
+	if flags.NArg() != 0 || pin == "" || opts.tokenFile == "" ||
+		pin.validate(opts.companyID, false) != nil {
 		return opts, errSandbox
 	}
 
