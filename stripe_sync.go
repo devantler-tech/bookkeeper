@@ -49,7 +49,7 @@ func runStripeSync(
 ) int {
 	opts, err := parseStripeFlags(args, output)
 	if err != nil {
-		return 1
+		return flagParseExit(err)
 	}
 
 	err = opts.validate()
