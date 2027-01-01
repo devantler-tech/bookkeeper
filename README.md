@@ -123,7 +123,32 @@ then installs the chart package downloaded by its verified digest.
 | `limit`                | The most mails one run reads, 1–500                                                                        | `100`                             |
 | `image.digest`         | Pin the exact image                                                                                        | `""`                              |
 
-Without Kubernetes:
+### Run without Kubernetes
+
+Download the archive for your operating system and processor from
+[Bookkeeper releases](https://github.com/devantler-tech/bookkeeper/releases),
+along with the checksum file from the same release. The asset name uses
+`darwin` for macOS, `amd64` for 64-bit x86 and `arm64` for 64-bit ARM.
+
+For example, put the two v1.5.5 downloads for Linux amd64 in an empty
+directory, then verify the archive before extracting the executable.
+
+```bash
+archive=bookkeeper_1.5.5_linux_amd64.tar.gz
+awk -v file="$archive" '$2 == file' bookkeeper_1.5.5_checksums.txt | sha256sum --check &&
+  tar -xzf "$archive" bookkeeper
+```
+
+On macOS, choose the matching `darwin` archive and use `shasum -a 256 -c`
+in place of `sha256sum --check`. On Windows, compare the SHA-256 from
+`Get-FileHash` with the matching line in the checksum list before unpacking
+the archive.
+
+Run `./bookkeeper --help` or `.\bookkeeper.exe --help` on Windows to see
+the available commands before configuring any accounts. In v1.5.5 this prints
+usage and returns exit status 1 ([help exit status](https://github.com/devantler-tech/bookkeeper/issues/191)).
+
+With the executable on your `PATH`, collect vouchers as follows.
 
 ```bash
 bookkeeper collect-vouchers --mail-url https://mail.example.com --mail-user you@example.com \
