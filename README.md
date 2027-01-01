@@ -23,6 +23,9 @@ helm install bookkeeper oci://ghcr.io/devantler-tech/charts/bookkeeper \
   --set existingSecret.name=bookkeeper
 ```
 
+To check the chart and image signatures before installing, follow
+[Verify and install a release](#verify-and-install-a-release).
+
 Each run looks at mail in the inbox, received on or after `since`, that has attachments and that it
 has not handled before:
 
@@ -43,6 +46,51 @@ caught by Numina's own missing-voucher reminder.
 
 For help automating another workflow between systems, see
 [Devantler Tech’s integration services](https://devantler.tech/integrations/#numina-title).
+
+### Verify and install a release
+
+Create the Secret shown above, then run this block in Bash with Cosign 3.0.2, Helm 4.3.3, `jq`, and
+`yq` v4. It checks that the `v1.5.5` publishing workflow signed both the chart and the image it pins,
+then installs the chart package downloaded by its verified digest.
+
+```bash
+(
+  set -euo pipefail
+  version=1.5.5
+  chart=ghcr.io/devantler-tech/charts/bookkeeper
+  identity="https://github.com/devantler-tech/bookkeeper/.github/workflows/publish.yaml@refs/tags/v${version}"
+  issuer=https://token.actions.githubusercontent.com
+
+  chart_digest=$(cosign verify --certificate-identity "$identity" \
+    --certificate-oidc-issuer "$issuer" --output json "$chart:$version" |
+    jq -er 'map(.critical.image["docker-manifest-digest"]) | unique |
+      (select(length == 1) | .[0] | strings | select(test("^sha256:[0-9a-f]{64}$"))) //
+      error("Expected one verified chart digest")')
+
+  workdir=$(mktemp -d)
+  helm pull "oci://$chart@$chart_digest" --destination "$workdir"
+  packages=("$workdir"/*.tgz)
+  if [[ ${#packages[@]} -ne 1 || ! -f "${packages[0]}" ]]; then
+    echo "Expected exactly one downloaded Helm package." >&2
+    exit 1
+  fi
+  package=${packages[0]}
+
+  image=$(helm show values "$package" | yq -er '.image | .repository + "@" + .digest')
+  if [[ ! "$image" =~ ^ghcr\.io/devantler-tech/bookkeeper@sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected a digest-pinned Bookkeeper image in the chart." >&2
+    exit 1
+  fi
+  cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" "$image" >/dev/null
+
+  printf 'Verified chart package: %s\n' "$package"
+  helm install bookkeeper "$package" \
+    --set mail.url=https://mail.example.com \
+    --set mail.user=you@example.com \
+    --set since=2026-01-01 \
+    --set existingSecret.name=bookkeeper
+)
+```
 
 ## Inputs
 
