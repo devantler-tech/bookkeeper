@@ -7,6 +7,24 @@ own AI then matches each voucher to its bank line. An optional posting pass can 
 vouchers to existing Numina transactions under supplier rules you approve. It can also draft the
 entries for payments you take through Stripe, see [Book Stripe payments](#book-stripe-payments).
 
+## Where your records go
+
+```mermaid
+flowchart TD
+    accTitle: How Bookkeeper sends records to Numina
+    accDescr: Supplier invoice attachments go to the Numina inbox. Eligible Stripe movements become draft journal entries that you review and book in Numina.
+    Mail["Supplier invoice email"] --> Upload["Bookkeeper uploads the attachment"]
+    Upload --> Inbox["Voucher in the Numina inbox"]
+    Inbox ~~~ Stripe
+    Stripe["Stripe balance movement"] --> Check["Bookkeeper checks the movement"]
+    Check -->|Eligible| Journal["Draft journal entry in Numina"]
+```
+
+Review uploaded vouchers in Numina's inbox. Review and book Stripe drafts in
+Numina as described in [Book Stripe payments](#book-stripe-payments). To book
+eligible supplier vouchers automatically under your own rules, configure the
+separate [voucher posting pass](#attach-and-post-ready-vouchers).
+
 ## Install with Helm
 
 The chart runs it as a daily Kubernetes CronJob. Give it a Secret with the mailbox password and a
