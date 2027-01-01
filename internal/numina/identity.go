@@ -14,6 +14,7 @@ var (
 	errProfileRefused  = errors.New("numina refused the credential check")
 	errProfileMismatch = errors.New("the Numina company or upload permission did not match")
 	errSandboxMismatch = errors.New("the shared sandbox company or permissions did not match")
+	errPreviewKey      = errors.New("the Numina company or the read-only preview permissions did not match")
 )
 
 // VerifyUploadProfile checks the receipt-only profile for collectors without a company pin.
@@ -44,6 +45,33 @@ func (c *Client) VerifySharedSandbox(ctx context.Context, expectedID string) err
 	)
 }
 
+// VerifyPreviewCompany checks the separate ledger key of a run that only previews. The key belongs to
+// the company, reads everything the posting rules compare and cannot write or book anything.
+func (c *Client) VerifyPreviewCompany(ctx context.Context, expectedID string) error {
+	id, held, err := c.companyProfile(ctx, errPreviewKey)
+	if err != nil {
+		return err
+	}
+
+	for _, scope := range held {
+		if !strings.HasSuffix(scope, ":read") {
+			return errPreviewKey
+		}
+	}
+
+	for _, needed := range []string{"bank:read", "documents:read", "journal:read", "setup:read"} {
+		if !slices.Contains(held, needed) {
+			return errPreviewKey
+		}
+	}
+
+	if expectedID == "" || !strings.EqualFold(id, expectedID) {
+		return errPreviewKey
+	}
+
+	return nil
+}
+
 // verifyCompany checks the key's company and that it holds exactly these scopes, in sorted order.
 func (c *Client) verifyCompany(
 	ctx context.Context,
@@ -68,13 +96,30 @@ func (c *Client) companyForScopes(
 	mismatch error,
 	scopes ...string,
 ) (string, error) {
-	got, err := c.send(ctx, get("/v1/me"))
+	id, held, err := c.companyProfile(ctx, mismatch)
 	if err != nil {
 		return "", err
 	}
 
+	if !slices.Equal(slices.Sorted(slices.Values(held)), scopes) {
+		return "", mismatch
+	}
+
+	return id, nil
+}
+
+// companyProfile returns the company and permissions of an API key, and refuses any other login.
+func (c *Client) companyProfile(
+	ctx context.Context,
+	mismatch error,
+) (string, []string, error) {
+	got, err := c.send(ctx, get("/v1/me"))
+	if err != nil {
+		return "", nil, err
+	}
+
 	if got.status != http.StatusOK {
-		return "", fmt.Errorf("%w with HTTP status %d", errProfileRefused, got.status)
+		return "", nil, fmt.Errorf("%w with HTTP status %d", errProfileRefused, got.status)
 	}
 
 	var profile struct {
@@ -88,10 +133,9 @@ func (c *Client) companyForScopes(
 
 	err = json.Unmarshal(got.body, &profile)
 	if err != nil || strings.TrimSpace(profile.Company.ID) == "" ||
-		profile.AuthType != "api_key" || string(profile.User) != "null" ||
-		!slices.Equal(slices.Sorted(slices.Values(profile.Scopes)), scopes) {
-		return "", mismatch
+		profile.AuthType != "api_key" || string(profile.User) != "null" {
+		return "", nil, mismatch
 	}
 
-	return profile.Company.ID, nil
+	return profile.Company.ID, profile.Scopes, nil
 }

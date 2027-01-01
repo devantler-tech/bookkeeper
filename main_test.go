@@ -215,6 +215,75 @@ func TestPostingChecksBothCompaniesBeforeReadingMailOrUploading(t *testing.T) {
 	}
 }
 
+// previewScopes are the permissions a ledger key needs for a preview.
+func previewScopes() []string {
+	return []string{"bank:read", "documents:read", "journal:read", "setup:read"}
+}
+
+func TestPreviewRefusesALedgerKeyBeforeReadingMailOrUploading(t *testing.T) {
+	t.Parallel()
+
+	const (
+		expected = "00000000-0000-4000-8000-000000000101"
+		other    = "00000000-0000-4000-8000-000000000102"
+	)
+
+	for _, test := range []struct {
+		name, company string
+		scopes        []string
+	}{
+		{"another company", other, previewScopes()},
+		{"can write drafts", expected, append(previewScopes(), "journal:write")},
+		{"can attach files", expected, append(previewScopes(), testUploadScope)},
+		{"can book", expected, append(previewScopes(), "journal:book")},
+		{"cannot read vouchers", expected, []string{"bank:read", "journal:read", "setup:read"}},
+		{"no permissions", expected, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			assertPreviewKeyRefusal(t, expected, test.company, test.scopes)
+		})
+	}
+}
+
+func assertPreviewKeyRefusal(t *testing.T, expected, company string, scopes []string) {
+	t.Helper()
+
+	const (
+		uploader = "fixture-upload"
+		ledger   = "fixture-ledger"
+	)
+
+	var checks, unexpected atomic.Int32
+
+	service := httptest.NewServer(
+		http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			switch request.Method + " " + request.URL.Path + " " + request.Header.Get("Authorization") {
+			case "GET " + testNuminaProfilePath + " Bearer " + uploader:
+				writeUploadProfile(response, expected, []string{testUploadScope})
+			case "GET " + testNuminaProfilePath + " Bearer " + ledger:
+				checks.Add(1)
+				writeUploadProfile(response, company, scopes)
+			default:
+				unexpected.Add(1)
+				response.WriteHeader(http.StatusBadRequest)
+			}
+		}),
+	)
+	t.Cleanup(service.Close)
+
+	status, output := runPostingFixture(t, service, expected)
+	if status == 0 || checks.Load() != 1 || unexpected.Load() != 0 ||
+		!strings.Contains(output, "verify voucher preview ledger key") {
+		t.Fatalf("exit %d, key checks %d, unexpected requests %d: %s",
+			status, checks.Load(), unexpected.Load(), output)
+	}
+
+	if strings.Contains(output, ledger) || strings.Contains(output, company) {
+		t.Fatalf("the refusal names the key or the company: %s", output)
+	}
+}
+
 func assertPostingIdentityRefusal(t *testing.T, expected string, test postingIdentityCase) {
 	t.Helper()
 
@@ -480,7 +549,12 @@ func testPostingServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 			switch req.Method + " " + req.URL.Path {
 			case "GET " + testNuminaProfilePath:
-				writeUploadProfile(writer, company, []string{testUploadScope})
+				scopes := []string{testUploadScope}
+				if req.Header.Get("Authorization") == "Bearer fixture-ledger" {
+					scopes = previewScopes()
+				}
+
+				writeUploadProfile(writer, company, scopes)
 			case "GET /v1/company":
 				jmaptest.WriteJSON(
 					writer,

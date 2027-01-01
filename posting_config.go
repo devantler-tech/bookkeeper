@@ -152,6 +152,13 @@ func preparePosting(
 		return disabled, fmt.Errorf("verify voucher upload company: %w", err)
 	}
 
+	if !opts.posting.apply {
+		err = numina.New(opts.numinaURL, token, httpClient).VerifyPreviewCompany(ctx, policy.CompanyID)
+		if err != nil {
+			return disabled, fmt.Errorf("verify voucher preview ledger key: %w", err)
+		}
+	}
+
 	client, err := numina.OpenLedger(ctx, opts.numinaURL, token, policy.CompanyID, httpClient)
 	if err != nil {
 		return disabled, fmt.Errorf("open the configured ledger: %w", err)
