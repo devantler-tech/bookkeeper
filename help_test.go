@@ -17,6 +17,7 @@ func TestCLIHelp(t *testing.T) {
 		usage   []string
 	}{
 		{
+			command: nil,
 			usage: []string{
 				"Usage: bookkeeper collect-vouchers --mail-url",
 				"Usage: bookkeeper sync-stripe --stripe-key-file",
@@ -24,7 +25,7 @@ func TestCLIHelp(t *testing.T) {
 			},
 		},
 		{
-			command: []string{"collect-vouchers"},
+			command: []string{collectVouchersCommand},
 			usage:   []string{"Usage of collect-vouchers:", "-mail-url"},
 		},
 		{
@@ -67,7 +68,7 @@ func TestCLIRefusesUnknownFlags(t *testing.T) {
 	for _, test := range []struct {
 		command, diagnostic string
 	}{
-		{"collect-vouchers", detail},
+		{collectVouchersCommand, detail},
 		{syncStripe, detail},
 		{verifySandbox, `"msg":"refused sandbox check settings"`},
 	} {
@@ -92,7 +93,8 @@ func runCLIWithoutHTTP(t *testing.T, cmdline []string) (int, string) {
 
 	var out bytes.Buffer
 
-	client := &http.Client{Transport: unexpectedCLIRequest{t: t}}
+	client := newHTTPClient()
+	client.Transport = unexpectedCLIRequest{t: t}
 	code := run(t.Context(), cmdline, &out, client)
 
 	return code, out.String()

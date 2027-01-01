@@ -97,6 +97,8 @@ type credentials struct {
 	numinaToken  string
 }
 
+const collectVouchersCommand = "collect-vouchers"
+
 func run(ctx context.Context, args []string, output io.Writer, httpClient *http.Client) int {
 	log := slog.New(slog.NewJSONHandler(output, nil))
 	if len(args) > 0 {
@@ -105,7 +107,7 @@ func run(ctx context.Context, args []string, output io.Writer, httpClient *http.
 			return runSandboxCheck(ctx, args[1:], output, httpClient, log)
 		case syncStripe:
 			return runStripeSync(ctx, args[1:], output, httpClient, log)
-		case "collect-vouchers":
+		case collectVouchersCommand:
 			return runCollectVouchers(ctx, args[1:], output, httpClient, log)
 		}
 	}
@@ -113,6 +115,14 @@ func run(ctx context.Context, args []string, output io.Writer, httpClient *http.
 	_, _ = fmt.Fprintln(output, usage)
 
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		return 0
+	}
+
+	return 1
+}
+
+func flagParseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
 
@@ -127,12 +137,8 @@ func runCollectVouchers(
 	log *slog.Logger,
 ) int {
 	opts, err := parseFlags(args, output)
-	if errors.Is(err, flag.ErrHelp) {
-		return 0
-	}
-
 	if err != nil {
-		return 1
+		return flagParseExit(err)
 	}
 
 	err = opts.validate()
@@ -153,7 +159,7 @@ func runCollectVouchers(
 func parseFlags(args []string, output io.Writer) (options, error) {
 	var opts options
 
-	flags := flag.NewFlagSet("collect-vouchers", flag.ContinueOnError)
+	flags := flag.NewFlagSet(collectVouchersCommand, flag.ContinueOnError)
 	flags.SetOutput(output)
 	flags.StringVar(&opts.mailURL, "mail-url", "", "base URL of the JMAP server")
 	flags.StringVar(&opts.mailUser, "mail-user", "", "mail account to read")

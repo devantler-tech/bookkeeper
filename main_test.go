@@ -128,7 +128,7 @@ func secret(t *testing.T, value string) string {
 
 func args(mailURL, numinaURL, password, token string, extra ...string) []string {
 	return append([]string{
-		"collect-vouchers",
+		collectVouchersCommand,
 		"--mail-url",
 		mailURL,
 		"--mail-user",
