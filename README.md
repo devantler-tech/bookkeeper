@@ -125,17 +125,33 @@ then installs the chart package downloaded by its verified digest.
 
 ### Run without Kubernetes
 
+#### Install with Homebrew
+
+Use the [Bookkeeper Cask](https://github.com/devantler-tech/homebrew-tap/blob/main/Casks/bookkeeper.rb)
+on macOS or Linux with Homebrew. Review the Cask before trusting it.
+
+```bash
+brew tap devantler-tech/tap
+brew trust --cask devantler-tech/tap/bookkeeper
+brew install --cask devantler-tech/tap/bookkeeper
+bookkeeper --help
+```
+
+The help command lists the available commands before you configure any accounts.
+
+#### Use a release archive
+
 Download the archive for your operating system and processor from
 [Bookkeeper releases](https://github.com/devantler-tech/bookkeeper/releases),
 along with the checksum file from the same release. The asset name uses
 `darwin` for macOS, `amd64` for 64-bit x86 and `arm64` for 64-bit ARM.
 
-For example, put the two v1.5.5 downloads for Linux amd64 in an empty
+For example, put the two v1.5.6 downloads for Linux amd64 in an empty
 directory, then verify the archive before extracting the executable.
 
 ```bash
-archive=bookkeeper_1.5.5_linux_amd64.tar.gz
-awk -v file="$archive" '$2 == file' bookkeeper_1.5.5_checksums.txt | sha256sum --check &&
+archive=bookkeeper_1.5.6_linux_amd64.tar.gz
+awk -v file="$archive" '$2 == file' bookkeeper_1.5.6_checksums.txt | sha256sum --check &&
   tar -xzf "$archive" bookkeeper
 ```
 
@@ -145,8 +161,9 @@ in place of `sha256sum --check`. On Windows, compare the SHA-256 from
 the archive.
 
 Run `./bookkeeper --help` or `.\bookkeeper.exe --help` on Windows to see
-the available commands before configuring any accounts. In v1.5.5 this prints
-usage and returns exit status 1 ([help exit status](https://github.com/devantler-tech/bookkeeper/issues/191)).
+the available commands before configuring any accounts.
+
+#### Collect supplier invoices
 
 With the executable on your `PATH`, collect vouchers as follows.
 
