@@ -258,7 +258,9 @@ func assertPreviewKeyRefusal(t *testing.T, expected, company string, scopes []st
 
 	service := httptest.NewServer(
 		http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-			switch request.Method + " " + request.URL.Path + " " + request.Header.Get("Authorization") {
+			switch request.Method + " " + request.URL.Path + " " + request.Header.Get(
+				"Authorization",
+			) {
 			case "GET " + testNuminaProfilePath + " Bearer " + uploader:
 				writeUploadProfile(response, expected, []string{testUploadScope})
 			case "GET " + testNuminaProfilePath + " Bearer " + ledger:

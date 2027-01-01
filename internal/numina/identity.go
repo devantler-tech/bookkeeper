@@ -14,7 +14,9 @@ var (
 	errProfileRefused  = errors.New("numina refused the credential check")
 	errProfileMismatch = errors.New("the Numina company or upload permission did not match")
 	errSandboxMismatch = errors.New("the shared sandbox company or permissions did not match")
-	errPreviewKey      = errors.New("the Numina company or the read-only preview permissions did not match")
+	errPreviewKey      = errors.New(
+		"the Numina company or the read-only preview permissions did not match",
+	)
 )
 
 // VerifyUploadProfile checks the receipt-only profile for collectors without a company pin.
