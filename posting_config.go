@@ -152,9 +152,9 @@ func preparePosting(
 		return disabled, fmt.Errorf("verify voucher upload company: %w", err)
 	}
 
-	client, err := numina.OpenLedger(ctx, opts.numinaURL, token, policy.CompanyID, httpClient)
+	client, err := openLedger(ctx, opts, token, policy.CompanyID, httpClient)
 	if err != nil {
-		return disabled, fmt.Errorf("open the configured ledger: %w", err)
+		return disabled, err
 	}
 
 	return postingRun{
@@ -164,6 +164,28 @@ func preparePosting(
 		sources: sources,
 		apply:   opts.posting.apply,
 	}, nil
+}
+
+// openLedger opens the ledger, and for a preview only with a key that cannot change anything in it.
+func openLedger(
+	ctx context.Context,
+	opts options,
+	token, companyID string,
+	httpClient *http.Client,
+) (*numina.Ledger, error) {
+	if !opts.posting.apply {
+		err := numina.New(opts.numinaURL, token, httpClient).VerifyPreviewCompany(ctx, companyID)
+		if err != nil {
+			return nil, fmt.Errorf("verify voucher preview ledger key: %w", err)
+		}
+	}
+
+	ledger, err := numina.OpenLedger(ctx, opts.numinaURL, token, companyID, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("open the configured ledger: %w", err)
+	}
+
+	return ledger, nil
 }
 
 func configureReceiptPDFWorkers(sources []vouchers.PostingSource, useSidecar bool) error {

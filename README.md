@@ -180,7 +180,9 @@ ready drafts. Both modes require that the owner's shared account be read-only an
 receipt folder. Use `posting.mode=disabled` for the regular upload-only collector. Keep the upload
 key limited to `documents:write`. Bookkeeper verifies its company through the key's identity
 endpoint. The separate ledger key reads the company, transactions, journal, attachments and
-accounting years. It reads the company's VAT codes, treatment and rates to verify the amounts
+accounting years. For a preview, give it read access to bank data,
+attachments, journal entries and company setup, and no write or booking right. Bookkeeper checks this and
+the company before it opens the mailbox. It reads the company's VAT codes, treatment and rates to verify the amounts
 Numina booked. Bookkeeper books only VAT it can verify: Danish purchases in DKK, reverse charge,
 EU acquisitions and zero-rate codes. A draft with any other or missing VAT treatment is not booked
 and stays available for review. Use draft-update and booking rights only for `posting.mode=post`.
