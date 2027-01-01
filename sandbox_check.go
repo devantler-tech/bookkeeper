@@ -36,9 +36,11 @@ func parseSandboxCheckFlags(args []string, output io.Writer) (sandboxCheckOption
 			// Print the declared options while keeping flag errors private.
 			flags.SetOutput(output)
 			flags.Usage()
+
+			return opts, flag.ErrHelp
 		}
 
-		return opts, err
+		return opts, errSandbox
 	}
 
 	if flags.NArg() != 0 || pin == "" || opts.tokenFile == "" || pin.validate(opts.companyID, false) != nil {
