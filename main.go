@@ -99,21 +99,38 @@ type credentials struct {
 
 func run(ctx context.Context, args []string, output io.Writer, httpClient *http.Client) int {
 	log := slog.New(slog.NewJSONHandler(output, nil))
-	if len(args) > 0 && args[0] == verifySandbox {
-		return runSandboxCheck(ctx, args[1:], httpClient, log)
+	if len(args) > 0 {
+		switch args[0] {
+		case verifySandbox:
+			return runSandboxCheck(ctx, args[1:], output, httpClient, log)
+		case syncStripe:
+			return runStripeSync(ctx, args[1:], output, httpClient, log)
+		case "collect-vouchers":
+			return runCollectVouchers(ctx, args[1:], output, httpClient, log)
+		}
 	}
 
-	if len(args) > 0 && args[0] == syncStripe {
-		return runStripeSync(ctx, args[1:], output, httpClient, log)
+	_, _ = fmt.Fprintln(output, usage)
+
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		return 0
 	}
 
-	if len(args) == 0 || args[0] != "collect-vouchers" {
-		_, _ = fmt.Fprintln(output, usage)
+	return 1
+}
 
-		return 1
+func runCollectVouchers(
+	ctx context.Context,
+	args []string,
+	output io.Writer,
+	httpClient *http.Client,
+	log *slog.Logger,
+) int {
+	opts, err := parseFlags(args, output)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
 
-	opts, err := parseFlags(args[1:], output)
 	if err != nil {
 		return 1
 	}

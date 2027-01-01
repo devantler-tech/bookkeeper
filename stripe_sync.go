@@ -48,6 +48,10 @@ func runStripeSync(
 	log *slog.Logger,
 ) int {
 	opts, err := parseStripeFlags(args, output)
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+
 	if err != nil {
 		return 1
 	}

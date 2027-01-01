@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ const verifySandbox = "verify-sandbox"
 func runSandboxCheck(
 	ctx context.Context,
 	args []string,
+	output io.Writer,
 	client *http.Client,
 	log *slog.Logger,
 ) int {
@@ -32,7 +34,16 @@ func runSandboxCheck(
 	flags.Func("numina-token-file", "file holding the test key", setOnce(&tokenFile))
 	pin.register(flags)
 
-	if flags.Parse(args) != nil || flags.NArg() != 0 || pin == "" || tokenFile == "" ||
+	err := flags.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		// Print the declared options while keeping flag errors private.
+		flags.SetOutput(output)
+		flags.Usage()
+
+		return 0
+	}
+
+	if err != nil || flags.NArg() != 0 || pin == "" || tokenFile == "" ||
 		pin.validate(companyID, false) != nil {
 		log.Error("refused sandbox check settings")
 
