@@ -48,7 +48,7 @@ func (c *Client) VerifySharedSandbox(ctx context.Context, expectedID string) err
 // VerifyPreviewCompany checks the separate ledger key of a run that only previews. The key belongs to
 // the company, reads everything the posting rules compare and cannot write or book anything.
 func (c *Client) VerifyPreviewCompany(ctx context.Context, expectedID string) error {
-	id, held, err := c.companyProfile(ctx, errPreviewKey)
+	companyID, held, err := c.companyProfile(ctx, errPreviewKey)
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func (c *Client) VerifyPreviewCompany(ctx context.Context, expectedID string) er
 		}
 	}
 
-	if expectedID == "" || !strings.EqualFold(id, expectedID) {
+	if expectedID == "" || !strings.EqualFold(companyID, expectedID) {
 		return errPreviewKey
 	}
 
@@ -96,7 +96,7 @@ func (c *Client) companyForScopes(
 	mismatch error,
 	scopes ...string,
 ) (string, error) {
-	id, held, err := c.companyProfile(ctx, mismatch)
+	companyID, held, err := c.companyProfile(ctx, mismatch)
 	if err != nil {
 		return "", err
 	}
@@ -105,7 +105,7 @@ func (c *Client) companyForScopes(
 		return "", mismatch
 	}
 
-	return id, nil
+	return companyID, nil
 }
 
 // companyProfile returns the company and permissions of an API key, and refuses any other login.

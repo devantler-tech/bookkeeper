@@ -368,6 +368,16 @@ func writeUploadProfile(response http.ResponseWriter, company string, scopes []s
 	})
 }
 
+// writePostingProfile answers for the upload key or the preview ledger key of the posting fixture.
+func writePostingProfile(response http.ResponseWriter, request *http.Request, company string) {
+	scopes := []string{testUploadScope}
+	if request.Header.Get("Authorization") == "Bearer fixture-ledger" {
+		scopes = previewScopes()
+	}
+
+	writeUploadProfile(response, company, scopes)
+}
+
 func testPostingPolicy(company string) string {
 	return `{"companyId":"` + company + `","sourceAccountId":"shared-owner",
 "trustedFolder":"Fixture","startsOn":"2026-03-01",
@@ -549,12 +559,7 @@ func testPostingServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
 			switch req.Method + " " + req.URL.Path {
 			case "GET " + testNuminaProfilePath:
-				scopes := []string{testUploadScope}
-				if req.Header.Get("Authorization") == "Bearer fixture-ledger" {
-					scopes = previewScopes()
-				}
-
-				writeUploadProfile(writer, company, scopes)
+				writePostingProfile(writer, req, company)
 			case "GET /v1/company":
 				jmaptest.WriteJSON(
 					writer,
