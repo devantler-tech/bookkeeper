@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -715,6 +716,90 @@ func TestCollectVouchersFailsWhenNuminaRefuses(t *testing.T) {
 	); code != 1 ||
 		len(moved) != 0 {
 		t.Fatalf("exit %d moved %v", code, moved)
+	}
+}
+
+func TestSummaryFileHoldsOnlyTheCounts(t *testing.T) {
+	t.Parallel()
+
+	const counts = `{"finished":true,"summary":{"mailsRead":1,"invoicesSent":%d,` +
+		`"filesUploaded":%d,"filesNuminaAlreadyHad":0,"mailsFailed":%d}}` + "\n"
+
+	tests := map[string]struct {
+		status, sent, failed, exit int
+	}{
+		"sent":    {status: http.StatusCreated, sent: 1, failed: 0, exit: 0},
+		"refused": {status: http.StatusInternalServerError, sent: 0, failed: 1, exit: 1},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var moved []string
+
+			mailSrv, numinaSrv := mailServer(t, &moved), numinaServer(t, test.status)
+			path := secret(t, "left over from an earlier run, and longer than the counts are\n"+
+				strings.Repeat("x", maxSecretBytes))
+
+			code := run(
+				t.Context(),
+				args(mailSrv.URL, numinaSrv.URL, secret(t, "pw"), secret(t, "k"),
+					"--limit=1", "--summary-file", path),
+				io.Discard,
+				newHTTPClient(),
+			)
+			if code != test.exit {
+				t.Fatalf("exit %d, want %d", code, test.exit)
+			}
+
+			got, err := os.ReadFile(path) //nolint:gosec // The test created this file.
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if want := fmt.Sprintf(counts, test.sent, test.sent, test.failed); string(got) != want {
+				t.Fatalf("summary file holds %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestUnwritableSummaryFileDoesNotFailAFinishedRun(t *testing.T) {
+	t.Parallel()
+
+	var (
+		moved []string
+		out   bytes.Buffer
+	)
+
+	mailSrv, numinaSrv := mailServer(t, &moved), numinaServer(t, http.StatusCreated)
+
+	code := run(
+		t.Context(),
+		args(mailSrv.URL, numinaSrv.URL, secret(t, "pw"), secret(t, "k"),
+			"--summary-file", filepath.Join(t.TempDir(), "missing", "summary")),
+		&out,
+		newHTTPClient(),
+	)
+	if code != 0 || len(moved) != 1 || !strings.Contains(out.String(), "--summary-file") {
+		t.Fatalf("exit %d moved %v\n%s", code, moved, out.String())
+	}
+}
+
+func TestSummaryFileIsRefusedWithPosting(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	code := run(
+		t.Context(),
+		args("https://m", "https://n", "password", "token",
+			"--summary-file", "summary", "--posting-policy-file", "policy"),
+		&out,
+		newHTTPClient(),
+	)
+	if code != 1 || !strings.Contains(out.String(), errSummaryPosting.Error()) {
+		t.Fatalf("exit %d\n%s", code, out.String())
 	}
 }
 
