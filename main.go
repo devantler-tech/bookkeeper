@@ -229,6 +229,10 @@ func (o *options) validateFlagSelection(provided map[string]bool) error {
 		return errNuminaCompanyID
 	}
 
+	if o.summaryFile != "" && o.posting.configured() {
+		return errSummaryPosting
+	}
+
 	for _, name := range []string{"mail-user", "since"} {
 		if provided[name] && provided[name+"-file"] {
 			return fmt.Errorf("--%s and --%s-file %w", name, name, errSettingConflict)
@@ -244,10 +248,6 @@ func (o *options) validate() error {
 	err := o.sandbox.validate(o.numinaCompanyID, o.posting.configured())
 	if err != nil {
 		return err
-	}
-
-	if o.summaryFile != "" && o.posting.configured() {
-		return errSummaryPosting
 	}
 
 	err = checkURL(o.mailURL)
