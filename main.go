@@ -368,7 +368,11 @@ func collectVouchers(
 	}
 
 	return sendVouchers(
-		ctx, opts, mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient), inbox, log,
+		ctx,
+		opts,
+		mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient),
+		inbox,
+		log,
 	)
 }
 
