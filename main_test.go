@@ -722,8 +722,8 @@ func TestCollectVouchersFailsWhenNuminaRefuses(t *testing.T) {
 func TestSummaryFileHoldsOnlyTheCounts(t *testing.T) {
 	t.Parallel()
 
-	const counts = `{"finished":true,"summary":{"mailsRead":1,"invoicesSent":%d,` +
-		`"filesUploaded":%d,"filesNuminaAlreadyHad":0,"mailsFailed":%d}}` + "\n"
+	const counts = `{"finished":true,"mailsRead":1,"invoicesSent":%d,` +
+		`"filesUploaded":%d,"filesNuminaAlreadyHad":0,"mailsFailed":%d}` + "\n"
 
 	tests := map[string]struct {
 		status, sent, failed, exit int
@@ -783,6 +783,40 @@ func TestUnwritableSummaryFileDoesNotFailAFinishedRun(t *testing.T) {
 	)
 	if code != 0 || len(moved) != 1 || !strings.Contains(out.String(), "--summary-file") {
 		t.Fatalf("exit %d moved %v\n%s", code, moved, out.String())
+	}
+}
+
+func TestARunThatStopsEarlyLeavesNoEarlierCounts(t *testing.T) {
+	t.Parallel()
+
+	refusing := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(refusing.Close)
+
+	for name, password := range map[string]string{
+		"Numina check": secret(t, "pw"),
+		"credentials":  filepath.Join(t.TempDir(), "missing"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			path := secret(t, `{"finished":true,"mailsRead":7}`)
+
+			code := run(
+				t.Context(),
+				args(refusing.URL, refusing.URL, password, secret(t, "k"), "--summary-file", path),
+				io.Discard,
+				newHTTPClient(),
+			)
+
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if code != 1 || info.Size() != 0 {
+				t.Fatalf("exit %d, %d bytes of an earlier run left", code, info.Size())
+			}
+		})
 	}
 }
 

@@ -177,7 +177,7 @@ For mounted settings, use `--mail-user-file` for the mailbox name and
 Each file holds a single line. Choose one input form for each setting.
 
 To read the result without the log, add `--summary-file <path>`. The run replaces that file with its
-counts as one line of JSON. In Kubernetes, `--summary-file=/dev/termination-log` shows them in the
+counts as one line of JSON, and leaves it empty when it stops before reading mail. In Kubernetes, `--summary-file=/dev/termination-log` shows them in the
 finished pod's status. The option does not work together with the posting pass.
 
 Set `numina.companyId` in Helm or pass `--numina-company-id` to bind a run to the approved company

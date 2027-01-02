@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -146,6 +145,9 @@ func runCollectVouchers(
 	if err != nil {
 		return flagParseExit(err)
 	}
+
+	// Empty until this run has counts, so a run that stops early never leaves an earlier result.
+	replaceSummary(opts.summaryFile, nil, log)
 
 	err = opts.validate()
 	if err != nil {
@@ -405,21 +407,23 @@ func sendVouchers(
 	return 0
 }
 
-// writeSummary leaves the run's counts where the owner can read them without the log. The mail is
-// already handled by then, so a file that cannot be written never fails the run.
+// writeSummary leaves the run's counts where the owner can read them without the log.
 func writeSummary(path string, sum vouchers.Summary, finished bool, log *slog.Logger) {
+	line := fmt.Sprintf(
+		`{"finished":%t,"mailsRead":%d,"invoicesSent":%d,"filesUploaded":%d,`+
+			`"filesNuminaAlreadyHad":%d,"mailsFailed":%d}`+"\n",
+		finished, sum.Mails, sum.Invoices, sum.Uploaded, sum.Duplicates, sum.Failed,
+	)
+	replaceSummary(path, []byte(line), log)
+}
+
+// replaceSummary never fails the run: the mail matters more than its report.
+func replaceSummary(path string, content []byte, log *slog.Logger) {
 	if path == "" {
 		return
 	}
 
-	data, err := json.Marshal(struct {
-		Finished bool             `json:"finished"`
-		Summary  vouchers.Summary `json:"summary"`
-	}{Finished: finished, Summary: sum})
-	if err == nil {
-		err = os.WriteFile(path, append(data, '\n'), summaryFileMode)
-	}
-
+	err := os.WriteFile(path, content, summaryFileMode)
 	if err != nil {
 		log.Warn("the run's counts could not be written to --summary-file")
 	}
