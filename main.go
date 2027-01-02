@@ -38,6 +38,8 @@ const (
 	httpTimeout = 60 * time.Second
 	// dayLayout is how --since names a day; it parses to that day's midnight in UTC.
 	dayLayout = "2006-01-02"
+	// summaryFileMode keeps a newly created summary file to its owner.
+	summaryFileMode = 0o600
 )
 
 const numinaCompanyFlag = "numina-company-id"
@@ -45,7 +47,7 @@ const numinaCompanyFlag = "numina-company-id"
 const usage = `Usage: bookkeeper collect-vouchers --mail-url <https://mail.example.com>
 	(--mail-user <user> | --mail-user-file <path>) --mail-password-file <path>
 	--numina-token-file <path> (--since <YYYY-MM-DD> | --since-file <path>)
-	[--numina-company-id <UUID>] [flags]
+	[--numina-company-id <UUID>] [--summary-file <path>] [flags]
 
 Usage: bookkeeper sync-stripe --stripe-key-file <path> [--live]
 	--numina-token-file <path> --numina-company-id <UUID> --since <YYYY-MM-DD>
@@ -67,6 +69,7 @@ var (
 	errSecretNotOneLine = errors.New("the file must hold exactly one line")
 	errUnusableToken    = errors.New("no usable Numina API key")
 	errNuminaCompanyID  = errors.New("--numina-company-id must be a UUID")
+	errSummaryPosting   = errors.New("--summary-file cannot be used with voucher posting")
 
 	numinaCompanyIDPattern = regexp.MustCompile(
 		"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$",
@@ -87,6 +90,7 @@ type options struct {
 	limit            int
 	sinceDay         string // calendar day supplied directly or in the file
 	sinceFile        string
+	summaryFile      string
 	since            time.Time // sinceDay's midnight in UTC, set by validate
 	posting          postingFlags
 }
@@ -142,6 +146,9 @@ func runCollectVouchers(
 		return flagParseExit(err)
 	}
 
+	// Empty until this run has counts, so a run that stops early never leaves an earlier result.
+	replaceSummary(opts.summaryFile, nil, log)
+
 	err = opts.validate()
 	if err != nil {
 		log.Error("refused: " + err.Error())
@@ -188,6 +195,12 @@ func parseFlags(args []string, output io.Writer) (options, error) {
 		"",
 		"file holding the first day to collect, as YYYY-MM-DD in UTC",
 	)
+	flags.StringVar(
+		&opts.summaryFile,
+		"summary-file",
+		"",
+		"file to write the run's counts to, such as /dev/termination-log in Kubernetes",
+	)
 
 	err := flags.Parse(args)
 	if err != nil {
@@ -216,6 +229,10 @@ func numinaFlags(flags *flag.FlagSet, address, tokenFile, companyID *string) {
 func (o *options) validateFlagSelection(provided map[string]bool) error {
 	if provided[numinaCompanyFlag] && !numinaCompanyIDPattern.MatchString(o.numinaCompanyID) {
 		return errNuminaCompanyID
+	}
+
+	if o.summaryFile != "" && o.posting.configured() {
+		return errSummaryPosting
 	}
 
 	for _, name := range []string{"mail-user", "since"} {
@@ -352,12 +369,29 @@ func collectVouchers(
 		return 0
 	}
 
-	box := mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient)
+	return sendVouchers(
+		ctx,
+		opts,
+		mail.New(opts.mailURL, opts.mailUser, creds.mailPassword, httpClient),
+		inbox,
+		log,
+	)
+}
 
+// sendVouchers sends the invoices in box to inbox and reports what it counted.
+func sendVouchers(
+	ctx context.Context,
+	opts options,
+	box vouchers.Mailbox,
+	inbox vouchers.Inbox,
+	log *slog.Logger,
+) int {
 	sum, err := vouchers.Collect(ctx, box, inbox, vouchers.Options{
 		Folder: opts.folder, Limit: opts.limit, Since: opts.since,
 		ScanSince: time.Time{}, ReviewBefore: time.Time{},
 	}, log)
+	writeSummary(opts.summaryFile, sum, err == nil, log)
+
 	if err != nil {
 		log.Error("run stopped", "error", err.Error(), "summary", sum)
 
@@ -371,6 +405,28 @@ func collectVouchers(
 	}
 
 	return 0
+}
+
+// writeSummary leaves the run's counts where the owner can read them without the log.
+func writeSummary(path string, sum vouchers.Summary, finished bool, log *slog.Logger) {
+	line := fmt.Sprintf(
+		`{"finished":%t,"mailsRead":%d,"invoicesSent":%d,"filesUploaded":%d,`+
+			`"filesNuminaAlreadyHad":%d,"mailsFailed":%d}`+"\n",
+		finished, sum.Mails, sum.Invoices, sum.Uploaded, sum.Duplicates, sum.Failed,
+	)
+	replaceSummary(path, []byte(line), log)
+}
+
+// replaceSummary never fails the run: the mail matters more than its report.
+func replaceSummary(path string, content []byte, log *slog.Logger) {
+	if path == "" {
+		return
+	}
+
+	err := os.WriteFile(path, content, summaryFileMode)
+	if err != nil {
+		log.Warn("the run's counts could not be written to --summary-file")
+	}
 }
 
 // checkURL accepts HTTPS, and plain HTTP only to this machine for local testing. It compares the

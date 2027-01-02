@@ -176,6 +176,10 @@ For mounted settings, use `--mail-user-file` for the mailbox name and
 `--since-file` for the first collection day in `YYYY-MM-DD` format.
 Each file holds a single line. Choose one input form for each setting.
 
+To read the result without the log, add `--summary-file <path>`. The run replaces that file with its
+counts as one line of JSON, and leaves it empty when it stops before reading mail. In Kubernetes, `--summary-file=/dev/termination-log` shows them in the
+finished pod's status. The option does not work together with the posting pass.
+
 Set `numina.companyId` in Helm or pass `--numina-company-id` to bind a run to the approved company
 UUID. For a sandbox run, use the test company's UUID. Before reading mail, the regular collector
 checks the exact `documents:write` profile even when no company ID is configured. If the identity
